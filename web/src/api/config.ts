@@ -4,7 +4,7 @@
 
 const GATEWAY_KEY = "codex.gatewayUrl";
 
-/** Trims surrounding whitespace and drops any trailing slashes from a gateway address. */
+/** Trims surrounding whitespace and drops any trailing slashes from a gateway address (used by gatewayBase and setGatewayBase). */
 export function normalizeGatewayUrl(value: string): string {
   return value.trim().replace(/\/+$/, "");
 }
