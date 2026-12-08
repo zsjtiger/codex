@@ -4,6 +4,11 @@
 
 const GATEWAY_KEY = "codex.gatewayUrl";
 
+/** Trims surrounding whitespace and drops any trailing slashes from a gateway address. */
+export function normalizeGatewayUrl(value: string): string {
+  return value.trim().replace(/\/+$/, "");
+}
+
 /** The gateway's base address with no trailing slash. Empty means the page's own origin. */
 export function gatewayBase(): string {
   let saved: string | null = null;
@@ -13,13 +18,14 @@ export function gatewayBase(): string {
     // Storage can be unavailable; fall back to the build setting.
   }
   const configured = saved || (import.meta.env.VITE_GATEWAY_URL as string | undefined) || "";
-  return configured.replace(/\/+$/, "");
+  return normalizeGatewayUrl(configured);
 }
 
 /** Sets the gateway address for this app. An empty value goes back to the page's origin. */
 export function setGatewayBase(value: string): void {
   try {
-    if (value.trim()) localStorage.setItem(GATEWAY_KEY, value.trim().replace(/\/+$/, ""));
+    const normalized = normalizeGatewayUrl(value);
+    if (normalized) localStorage.setItem(GATEWAY_KEY, normalized);
     else localStorage.removeItem(GATEWAY_KEY);
   } catch {
     // Storage can be unavailable; the setting then lasts for this session only.
