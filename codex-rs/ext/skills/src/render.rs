@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
@@ -12,6 +13,8 @@ use crate::aliases::AliasPlan;
 use crate::catalog::SkillCatalog;
 use crate::catalog::SkillCatalogEntry;
 use crate::catalog::SkillSourceKind;
+use crate::catalog_delta::CatalogSkill;
+use crate::catalog_prompt::SkillPrompt;
 use crate::catalog_prompt::SkillPromptKind;
 use crate::catalog_prompt::render_available_skills_body;
 use crate::fragments::AvailableSkillsInstructions;
@@ -30,26 +33,83 @@ pub(crate) const MAX_SKILL_NAME_BYTES: usize = 256;
 pub(crate) const MAX_SKILL_PATH_BYTES: usize = 1_024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SkillCatalogRenderPolicy {
+enum SkillCatalogRenderStyle {
     CoreCompatible,
     ExtensionCompatible,
     DiscoveryV2,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SkillCatalogRenderPolicy {
+    style: SkillCatalogRenderStyle,
+    omit_descriptions: bool,
+    compress_host_paths: bool,
+    pathless_host_skills: bool,
+}
+
 impl SkillCatalogRenderPolicy {
-    fn description(self, entry: &SkillCatalogEntry) -> &str {
-        match self {
-            Self::CoreCompatible => entry.description.as_str(),
-            Self::ExtensionCompatible | Self::DiscoveryV2 => entry
-                .short_description
-                .as_deref()
-                .unwrap_or(entry.description.as_str()),
+    pub(crate) const CORE_COMPATIBLE: Self = Self {
+        style: SkillCatalogRenderStyle::CoreCompatible,
+        omit_descriptions: false,
+        compress_host_paths: false,
+        pathless_host_skills: false,
+    };
+    pub(crate) const EXTENSION_COMPATIBLE: Self = Self {
+        style: SkillCatalogRenderStyle::ExtensionCompatible,
+        ..Self::CORE_COMPATIBLE
+    };
+    pub(crate) const DISCOVERY_V2: Self = Self {
+        style: SkillCatalogRenderStyle::DiscoveryV2,
+        ..Self::CORE_COMPATIBLE
+    };
+
+    pub(crate) fn with_omitted_descriptions(self, omit_descriptions: bool) -> Self {
+        Self {
+            omit_descriptions,
+            ..self
+        }
+    }
+
+    pub(crate) fn with_host_path_compression(self, compress_host_paths: bool) -> Self {
+        Self {
+            compress_host_paths,
+            ..self
+        }
+    }
+
+    pub(crate) fn with_pathless_host_skills(self, pathless_host_skills: bool) -> Self {
+        Self {
+            pathless_host_skills,
+            ..self
+        }
+    }
+
+    fn prompt(self, kind: SkillPromptKind) -> SkillPrompt {
+        SkillPrompt {
+            kind,
+            pathless_host_skills: self.pathless_host_skills,
+            omit_descriptions: self.omit_descriptions,
+        }
+    }
+
+    pub(crate) fn description(self, entry: &SkillCatalogEntry) -> &str {
+        if self.omit_descriptions {
+            return "";
+        }
+        match self.style {
+            SkillCatalogRenderStyle::CoreCompatible => entry.description.as_str(),
+            SkillCatalogRenderStyle::ExtensionCompatible | SkillCatalogRenderStyle::DiscoveryV2 => {
+                entry
+                    .short_description
+                    .as_deref()
+                    .unwrap_or(entry.description.as_str())
+            }
         }
     }
 
     fn order_entries(self, entries: &mut [&SkillCatalogEntry]) {
-        match self {
-            Self::CoreCompatible => {
+        match self.style {
+            SkillCatalogRenderStyle::CoreCompatible => {
                 let scope_rank = |entry: &SkillCatalogEntry| match entry.prompt_scope() {
                     Some(SkillScope::System) => 0,
                     Some(SkillScope::Admin) => 1,
@@ -64,14 +124,17 @@ impl SkillCatalogRenderPolicy {
                         .then_with(|| a.main_prompt.as_str().cmp(b.main_prompt.as_str()))
                 });
             }
-            Self::ExtensionCompatible | Self::DiscoveryV2 => {}
+            SkillCatalogRenderStyle::ExtensionCompatible | SkillCatalogRenderStyle::DiscoveryV2 => {
+            }
         }
     }
 
     fn includes_omission_notice(self) -> bool {
-        match self {
-            Self::CoreCompatible => false,
-            Self::ExtensionCompatible | Self::DiscoveryV2 => true,
+        match self.style {
+            SkillCatalogRenderStyle::CoreCompatible => false,
+            SkillCatalogRenderStyle::ExtensionCompatible | SkillCatalogRenderStyle::DiscoveryV2 => {
+                true
+            }
         }
     }
 }
@@ -93,25 +156,22 @@ pub(crate) struct SkillRenderReport {
 }
 
 impl SkillRenderReport {
-    pub(crate) fn warning_message(&self) -> Option<String> {
-        if self.omitted_count > 0 {
-            let skill_word = if self.omitted_count == 1 {
-                "skill"
-            } else {
-                "skills"
-            };
-            let verb = if self.omitted_count == 1 {
-                "was"
-            } else {
-                "were"
-            };
-            return Some(format!(
-                "{} {} additional {} {} not included in the model-visible skills list.",
-                SKILL_DESCRIPTIONS_REMOVED_WARNING_PREFIX, self.omitted_count, skill_word, verb
-            ));
+    pub(crate) fn warning_message(&self, catalog_deltas_enabled: bool) -> Option<String> {
+        let omitted_count = self.omitted_count;
+        if omitted_count == 0 {
+            return None;
         }
-
-        None
+        if catalog_deltas_enabled {
+            return Some("Exceeded skills context budget. Some skills were not included in the model-visible skills list.".to_string());
+        }
+        let skills_were = if omitted_count == 1 {
+            "skill was"
+        } else {
+            "skills were"
+        };
+        Some(format!(
+            "{SKILL_DESCRIPTIONS_REMOVED_WARNING_PREFIX} {omitted_count} additional {skills_were} not included in the model-visible skills list."
+        ))
     }
 
     pub(crate) fn average_truncated_description_chars(&self) -> usize {
@@ -153,7 +213,7 @@ pub(crate) fn skill_metadata_budget(
         ))
 }
 
-fn metadata_line_cost(budget: SkillMetadataBudget, line: &str) -> usize {
+pub(crate) fn metadata_line_cost(budget: SkillMetadataBudget, line: &str) -> usize {
     let line = format!("{line}\n");
     match budget {
         SkillMetadataBudget::Tokens(_) => approx_token_count(&line),
@@ -175,7 +235,7 @@ impl SkillMetadataBudget {
         }
     }
 
-    fn cost_from_counts(self, chars: usize, bytes: usize) -> usize {
+    pub(crate) fn cost_from_counts(self, chars: usize, bytes: usize) -> usize {
         match self {
             Self::Tokens(_) => {
                 bytes.saturating_add(APPROX_BYTES_PER_TOKEN.saturating_sub(1))
@@ -185,7 +245,7 @@ impl SkillMetadataBudget {
         }
     }
 
-    fn cost(self, text: &str) -> usize {
+    pub(crate) fn cost(self, text: &str) -> usize {
         match self {
             Self::Tokens(_) => approx_token_count(text),
             Self::Characters(_) => text.chars().count(),
@@ -193,39 +253,67 @@ impl SkillMetadataBudget {
     }
 }
 
+enum SkillLineFormat {
+    Locator(&'static str),
+    HostRoot,
+    HostName,
+}
+
 struct SkillLine<'a> {
+    entry: &'a SkillCatalogEntry,
     name: &'a str,
     description: Cow<'a, str>,
     locator: String,
-    locator_kind: &'static str,
+    format: SkillLineFormat,
 }
 
 impl<'a> SkillLine<'a> {
     fn new(entry: &'a SkillCatalogEntry, policy: SkillCatalogRenderPolicy) -> Self {
-        let locator = match &entry.authority.kind {
-            SkillSourceKind::Executor | SkillSourceKind::Cloud => entry.id.0.as_str(),
-            SkillSourceKind::Host | SkillSourceKind::Custom(_) => entry.rendered_path(),
-        };
+        let locator = entry.unaliased_locator();
         Self::with_locator(entry, policy, locator.to_string())
     }
 
     fn with_locator(
         entry: &'a SkillCatalogEntry,
         policy: SkillCatalogRenderPolicy,
-        locator: String,
+        mut locator: String,
     ) -> Self {
         let description = policy.description(entry);
+        let format = match &entry.authority.kind {
+            SkillSourceKind::Host if policy.pathless_host_skills => {
+                locator.clear();
+                SkillLineFormat::HostName
+            }
+            SkillSourceKind::Host
+                if policy.compress_host_paths
+                    && locator != entry.unaliased_locator()
+                    && let Some(root) =
+                        crate::host_aliases::compact_root(&entry.name, &locator) =>
+            {
+                locator.truncate(root.len());
+                SkillLineFormat::HostRoot
+            }
+            SkillSourceKind::Host => SkillLineFormat::Locator("file"),
+            SkillSourceKind::Executor => SkillLineFormat::Locator("executor package"),
+            SkillSourceKind::Cloud => SkillLineFormat::Locator("cloud package"),
+            SkillSourceKind::Custom(_) => SkillLineFormat::Locator("custom resource"),
+        };
         Self {
-            name: entry.name.as_str(),
+            entry,
+            name: entry.prompt_name.as_deref().unwrap_or(&entry.name),
             description: truncate_catalog_skill_description(description),
             locator,
-            locator_kind: match &entry.authority.kind {
-                SkillSourceKind::Host => "file",
-                SkillSourceKind::Executor => "executor package",
-                SkillSourceKind::Cloud => "cloud package",
-                SkillSourceKind::Custom(_) => "custom resource",
-            },
+            format,
         }
+    }
+
+    fn catalog_id(&self) -> String {
+        serde_json::json!([
+            self.entry.authority.kind.to_string(),
+            self.entry.authority.id,
+            self.entry.id.0
+        ])
+        .to_string()
     }
 
     fn full_cost(&self, budget: SkillMetadataBudget) -> usize {
@@ -260,21 +348,25 @@ impl<'a> SkillLine<'a> {
     fn render_with_description(&self, description: &str) -> String {
         let name = self.name;
         let locator = self.locator.as_str();
-        let locator_kind = self.locator_kind;
-        if description.is_empty() {
-            format!("- {name}: ({locator_kind}: {locator})")
-        } else {
-            format!("- {name}: {description} ({locator_kind}: {locator})")
+        match self.format {
+            SkillLineFormat::HostName if description.is_empty() => format!("- {name}"),
+            SkillLineFormat::HostName => format!("- {name}: {description}"),
+            SkillLineFormat::HostRoot if description.is_empty() => format!("- {name} [{locator}]"),
+            SkillLineFormat::HostRoot => format!("- {name} [{locator}]: {description}"),
+            SkillLineFormat::Locator(kind) if description.is_empty() => {
+                format!("- {name}: ({kind}: {locator})")
+            }
+            SkillLineFormat::Locator(kind) => {
+                format!("- {name}: {description} ({kind}: {locator})")
+            }
         }
     }
 }
 
-struct RenderedSkillLine {
-    line: String,
-}
-
 struct RenderedSkillLines {
-    lines: Vec<RenderedSkillLine>,
+    lines: Vec<String>,
+    /// Only needed when some rows were omitted.
+    included_ids: Option<Vec<String>>,
     omitted_count: usize,
     truncated_description_chars: usize,
     truncated_description_count: usize,
@@ -298,11 +390,20 @@ impl DescriptionBudgetLine {
 
         let mut prefix_chars = 0usize;
         let mut prefix_bytes = 0usize;
+        // A root-only or name-only row gains ": " before its description. Other rows already have the colon.
+        let separator = match line.format {
+            SkillLineFormat::HostRoot | SkillLineFormat::HostName => 2,
+            SkillLineFormat::Locator(_) => 1,
+        };
         for ch in line.description.chars() {
             prefix_chars = prefix_chars.saturating_add(1);
             prefix_bytes = prefix_bytes.saturating_add(ch.len_utf8());
-            let rendered_chars = minimum_chars.saturating_add(prefix_chars).saturating_add(1);
-            let rendered_bytes = minimum_bytes.saturating_add(prefix_bytes).saturating_add(1);
+            let rendered_chars = minimum_chars
+                .saturating_add(prefix_chars)
+                .saturating_add(separator);
+            let rendered_bytes = minimum_bytes
+                .saturating_add(prefix_bytes)
+                .saturating_add(separator);
             let cost = budget
                 .cost_from_counts(rendered_chars, rendered_bytes)
                 .saturating_sub(minimum_cost);
@@ -378,6 +479,10 @@ fn render_allocated_skill_lines(
     allocations: &[SkillLineAllocation],
 ) -> RenderedSkillLines {
     let mut lines = Vec::new();
+    let mut included_ids = allocations
+        .iter()
+        .any(|a| matches!(a, SkillLineAllocation::Omitted))
+        .then(Vec::new);
     let mut omitted_count = 0usize;
     let mut truncated_description_chars = 0usize;
     let mut truncated_description_count = 0usize;
@@ -399,14 +504,16 @@ fn render_allocated_skill_lines(
                         truncated_description_chars.saturating_add(truncated_chars);
                     truncated_description_count = truncated_description_count.saturating_add(1);
                 }
-                lines.push(RenderedSkillLine {
-                    line: line.render_with_description_chars(*description_chars),
-                });
+                lines.push(line.render_with_description_chars(*description_chars));
+                if let Some(ids) = &mut included_ids {
+                    ids.push(line.catalog_id());
+                }
             }
         }
     }
     RenderedSkillLines {
         lines,
+        included_ids,
         omitted_count,
         truncated_description_chars,
         truncated_description_count,
@@ -455,16 +562,21 @@ fn allocate_description_chars(
 }
 
 struct RenderedCatalog {
-    prompt_kind: SkillPromptKind,
+    prompt: SkillPrompt,
     skill_root_lines: Vec<String>,
     skill_lines: Vec<String>,
+    included_ids: Option<Vec<String>>,
     report: SkillRenderReport,
 }
 
 pub(crate) struct AvailableSkillsRender {
-    prompt_kind: SkillPromptKind,
-    skill_root_lines: Vec<String>,
+    pub(crate) prompt: SkillPrompt,
+    pub(crate) skill_root_lines: Vec<String>,
     skill_lines: Vec<String>,
+    included_ids: Option<Vec<String>>,
+    /// Populated for delta-enabled world state after selecting the final rendering.
+    /// Includes all eligible entries, even skills omitted from `skill_lines`.
+    pub(crate) entries: BTreeMap<String, CatalogSkill>,
     preserve_empty_fragment: bool,
     pub(crate) report: SkillRenderReport,
 }
@@ -492,7 +604,7 @@ impl AvailableSkillsRender {
         } else {
             aliased_metadata_overhead_cost(
                 budget,
-                self.prompt_kind,
+                self.prompt,
                 &self.skill_root_lines,
                 include_skills_usage_instructions,
             )
@@ -508,7 +620,7 @@ impl AvailableSkillsRender {
     ) -> Option<AvailableSkillsInstructions> {
         (self.preserve_empty_fragment || !self.skill_lines.is_empty()).then(|| {
             AvailableSkillsInstructions::from_skill_lines(
-                self.prompt_kind,
+                self.prompt,
                 self.skill_root_lines,
                 self.skill_lines,
                 include_skills_usage_instructions,
@@ -612,6 +724,18 @@ pub(crate) fn render_prepared_skill_catalogs(
         }
     }
 
+    if let Some(paths) = host.with_host_paths()
+        && let Some(baseline) = render_prepared_skill_catalogs(
+            executor,
+            cloud,
+            &paths,
+            budget,
+            include_skills_usage_instructions,
+        )
+        .host
+    {
+        selected.host.prompt.kind = baseline.prompt.kind;
+    }
     RenderedSkillCatalogs {
         executor: Some(selected.executor),
         cloud: Some(selected.cloud),
@@ -626,7 +750,7 @@ struct CombinedAvailableSkillsRender {
 }
 
 struct CatalogLines<'a> {
-    prompt_kind: SkillPromptKind,
+    prompt: SkillPrompt,
     skills: Vec<SkillLine<'a>>,
     root_lines: Vec<String>,
 }
@@ -634,7 +758,7 @@ struct CatalogLines<'a> {
 impl<'a> CatalogLines<'a> {
     fn unaliased(entries: &[&'a SkillCatalogEntry], policy: SkillCatalogRenderPolicy) -> Self {
         Self {
-            prompt_kind: SkillPromptKind::Unaliased,
+            prompt: policy.prompt(SkillPromptKind::Unaliased),
             skills: entries
                 .iter()
                 .map(|entry| SkillLine::new(entry, policy))
@@ -662,21 +786,28 @@ impl<'a> CatalogLines<'a> {
                     render_skill_locator_with_aliases(entry, plan, &mut used_roots),
                 )
             })
-            .collect();
+            .collect::<Vec<_>>();
         Self {
-            prompt_kind: entries
-                .first()
-                .map(|entry| {
-                    let kind = SkillPromptKind::for_aliased_source(&entry.authority.kind);
-                    if policy == SkillCatalogRenderPolicy::DiscoveryV2
-                        && kind == SkillPromptKind::ResourceAliases
-                    {
-                        SkillPromptKind::ResourceAliasesV2
-                    } else {
-                        kind
-                    }
-                })
-                .unwrap_or(SkillPromptKind::Unaliased),
+            prompt: policy.prompt(
+                entries
+                    .first()
+                    .map(|entry| {
+                        let kind = SkillPromptKind::for_aliased_source(&entry.authority.kind);
+                        if skills
+                            .iter()
+                            .any(|line| matches!(line.format, SkillLineFormat::HostRoot))
+                        {
+                            SkillPromptKind::CompactHostAliases
+                        } else if policy.style == SkillCatalogRenderStyle::DiscoveryV2
+                            && kind == SkillPromptKind::ResourceAliases
+                        {
+                            SkillPromptKind::ResourceAliasesV2
+                        } else {
+                            kind
+                        }
+                    })
+                    .unwrap_or(SkillPromptKind::Unaliased),
+            ),
             skills,
             root_lines: match plan {
                 Cow::Borrowed(plan) => plan.root_lines_for(&used_roots),
@@ -710,21 +841,21 @@ fn render_combined_lines(
         executor: render_combined_group(
             &lines[..executor_end],
             &allocations[..executor_end],
-            executor.prompt_kind,
+            executor.prompt,
             executor.root_lines,
             executor_omission_marker,
         ),
         cloud: render_combined_group(
             &lines[executor_end..cloud_end],
             &allocations[executor_end..cloud_end],
-            cloud.prompt_kind,
+            cloud.prompt,
             cloud.root_lines,
             cloud_omission_marker,
         ),
         host: render_combined_group(
             &lines[cloud_end..],
             &allocations[cloud_end..],
-            host.prompt_kind,
+            host.prompt,
             host.root_lines,
             /*omission_marker*/ None,
         ),
@@ -734,23 +865,26 @@ fn render_combined_lines(
 fn render_combined_group(
     skill_lines: &[SkillLine<'_>],
     allocations: &[SkillLineAllocation],
-    prompt_kind: SkillPromptKind,
+    prompt: SkillPrompt,
     skill_root_lines: Vec<String>,
     omission_marker: Option<String>,
 ) -> AvailableSkillsRender {
     let RenderedSkillLines {
         mut lines,
+        included_ids,
         omitted_count,
         truncated_description_chars,
         truncated_description_count,
     } = render_allocated_skill_lines(skill_lines, allocations);
     if let Some(marker) = omission_marker {
-        lines.push(RenderedSkillLine { line: marker });
+        lines.push(marker);
     }
     AvailableSkillsRender {
-        prompt_kind,
+        prompt,
         skill_root_lines,
-        skill_lines: lines.into_iter().map(|rendered| rendered.line).collect(),
+        entries: BTreeMap::new(),
+        skill_lines: lines,
+        included_ids,
         preserve_empty_fragment: false,
         report: SkillRenderReport {
             total_count: skill_lines.len(),
@@ -782,7 +916,7 @@ fn build_aliased_combined_catalog(
         .map(|catalog| {
             aliased_metadata_overhead_cost(
                 budget,
-                catalog.prompt_kind,
+                catalog.prompt,
                 &catalog.root_lines,
                 include_skills_usage_instructions,
             )
@@ -908,42 +1042,44 @@ fn render_catalog(
     skill_lines: Vec<SkillLine<'_>>,
     budget: SkillMetadataBudget,
     skill_root_lines: Vec<String>,
-    prompt_kind: SkillPromptKind,
+    prompt: SkillPrompt,
     policy: SkillCatalogRenderPolicy,
 ) -> RenderedCatalog {
     let total_count = skill_lines.len();
     let RenderedSkillLines {
         lines: mut rendered_lines,
+        mut included_ids,
         omitted_count: mut omitted,
         truncated_description_chars,
         truncated_description_count,
     } = render_skill_lines(skill_lines, budget);
     let mut total_cost = rendered_lines.iter().fold(0usize, |used, rendered| {
-        used.saturating_add(metadata_line_cost(budget, &rendered.line))
+        used.saturating_add(metadata_line_cost(budget, rendered))
     });
 
     if omitted > 0 && policy.includes_omission_notice() {
         loop {
             let marker = omission_marker(omitted);
             if total_cost.saturating_add(metadata_line_cost(budget, &marker)) <= budget.limit() {
-                rendered_lines.push(RenderedSkillLine { line: marker });
+                rendered_lines.push(marker);
                 break;
             }
             let Some(rendered) = rendered_lines.pop() else {
                 break;
             };
-            total_cost = total_cost.saturating_sub(metadata_line_cost(budget, &rendered.line));
+            if let Some(ids) = &mut included_ids {
+                ids.pop();
+            }
+            total_cost = total_cost.saturating_sub(metadata_line_cost(budget, &rendered));
             omitted = omitted.saturating_add(1);
         }
     }
 
     RenderedCatalog {
-        prompt_kind,
+        prompt,
         skill_root_lines,
-        skill_lines: rendered_lines
-            .into_iter()
-            .map(|rendered| rendered.line)
-            .collect(),
+        skill_lines: rendered_lines,
+        included_ids,
         report: SkillRenderReport {
             total_count,
             included_count: total_count.saturating_sub(omitted),
@@ -982,7 +1118,7 @@ fn build_aliased_catalog(
     }
     let table_cost = aliased_metadata_overhead_cost(
         budget,
-        catalog.prompt_kind,
+        catalog.prompt,
         &catalog.root_lines,
         include_skills_usage_instructions,
     );
@@ -999,7 +1135,7 @@ fn build_aliased_catalog(
         catalog.skills,
         adjusted_budget,
         catalog.root_lines,
-        catalog.prompt_kind,
+        catalog.prompt,
         policy,
     ))
 }
@@ -1030,10 +1166,7 @@ fn render_skill_locator_with_aliases(
     plan: &AliasPlan,
     used_roots: &mut HashSet<String>,
 ) -> String {
-    let locator = match &entry.authority.kind {
-        SkillSourceKind::Executor | SkillSourceKind::Cloud => entry.id.0.as_str(),
-        SkillSourceKind::Host | SkillSourceKind::Custom(_) => entry.rendered_path(),
-    };
+    let locator = entry.unaliased_locator();
     if entry.alias_root().is_none() {
         return locator.to_string();
     }
@@ -1046,19 +1179,25 @@ fn render_skill_locator_with_aliases(
     alias
 }
 
-fn aliased_metadata_overhead_cost(
+pub(crate) fn aliased_metadata_overhead_cost(
     budget: SkillMetadataBudget,
-    prompt_kind: SkillPromptKind,
+    prompt: SkillPrompt,
     skill_root_lines: &[String],
     include_skills_usage_instructions: bool,
 ) -> usize {
     let empty_skill_lines: &[String] = &[];
-    let absolute_body =
-        render_available_skills_body(SkillPromptKind::Unaliased, &[], empty_skill_lines);
-    let aliased_body =
-        render_available_skills_body(prompt_kind, skill_root_lines, empty_skill_lines);
+    let absolute_body = render_available_skills_body(
+        SkillPrompt {
+            kind: SkillPromptKind::Unaliased,
+            ..prompt
+        },
+        &[],
+        empty_skill_lines,
+    );
+    let aliased_body = render_available_skills_body(prompt, skill_root_lines, empty_skill_lines);
     let alias_instruction_cost = if include_skills_usage_instructions {
-        prompt_kind
+        prompt
+            .kind
             .alias_instructions()
             .map_or(0, |instructions| metadata_line_cost(budget, instructions))
     } else {
@@ -1097,7 +1236,7 @@ fn rendered_catalog_cost(
     } else {
         aliased_metadata_overhead_cost(
             budget,
-            rendered.prompt_kind,
+            rendered.prompt,
             &rendered.skill_root_lines,
             include_skills_usage_instructions,
         )

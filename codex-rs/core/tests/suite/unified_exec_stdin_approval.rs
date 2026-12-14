@@ -1,5 +1,6 @@
 //! Exercises retained terminal grants and strict stdin review through the agent API.
 
+use anyhow::Context;
 use anyhow::Result;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
@@ -23,6 +24,7 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::user_input::UserInput;
+use core_test_support::AnswerPrompt;
 use core_test_support::create_directory_symlink;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -114,14 +116,14 @@ async fn stdin_reviews_retained_grants_after_turn_permissions_expire() -> Result
     })
     .await;
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: request.call_id,
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: false,
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -342,13 +344,14 @@ async fn strict_stdin_review_reaches_guardian_with_sandbox_prompts_disabled() ->
     extensions.approval_review_contributor(calls.clone());
     let harness = harness(test_codex().with_extensions(Arc::new(extensions.build()))).await?;
     let test = harness.test();
+    let original_command = format!("/bin/bash --noprofile --norc # {}", "x".repeat(8_000));
     let opened = mount_sse_sequence(
         harness.server(),
         vec![
             tool_response(
                 "open",
                 "exec_command",
-                json!({"cmd":"/bin/bash --noprofile --norc", "tty":true, "yield_time_ms":200}),
+                json!({"cmd":original_command, "tty":true, "yield_time_ms":200}),
             ),
             tool_response(
                 "baseline",
@@ -402,14 +405,14 @@ async fn strict_stdin_review_reaches_guardian_with_sandbox_prompts_disabled() ->
     })
     .await;
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: request.call_id,
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: true,
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -420,13 +423,21 @@ async fn strict_stdin_review_reaches_guardian_with_sandbox_prompts_disabled() ->
         *calls.0.lock().unwrap(),
         vec!["strict", "denied", "allowed"]
     );
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.body_contains_text("Planned action JSON:"))
-            .count(),
-        2
-    );
+    let original_commands = requests
+        .iter()
+        .filter(|request| request.body_contains_text("Planned action JSON:"))
+        .map(|request| {
+            let text = request.message_input_texts("user").join("\n");
+            let (_, action) = text
+                .rsplit_once("Planned action JSON:\n")
+                .context("planned stdin action")?;
+            let (action, _) = action
+                .split_once("\n>>> APPROVAL REQUEST END")
+                .context("end of planned stdin action")?;
+            Ok(serde_json::from_str::<Value>(action)?["original_command"].clone())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(original_commands, vec![json!(original_command); 2]);
     let output = requests.last().unwrap().function_call_output("allowed");
     assert!(output.to_string().contains("STDIN_REVIEW_OK"), "{output}");
     Ok(())
@@ -619,14 +630,14 @@ async fn stdin_reviews_current_grants_with_sandbox_prompts_disabled(
         match wait_for_event(&test.codex, |_| true).await {
             EventMsg::RequestPermissions(request) => {
                 test.codex
-                    .submit(Op::RequestPermissionsResponse {
-                        id: request.call_id,
-                        response: RequestPermissionsResponse {
-                            permissions: request.permissions,
+                    .answer_permissions(
+                        &request,
+                        RequestPermissionsResponse {
+                            permissions: request.permissions.clone(),
                             scope: grant_scopes.next().expect("requested grant"),
                             strict_auto_review: matches!(reviewer, StdinReviewer::Guardian),
                         },
-                    })
+                    )
                     .await?;
             }
             EventMsg::ExecApprovalRequest(request) => {

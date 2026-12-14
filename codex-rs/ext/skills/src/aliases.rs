@@ -1,6 +1,7 @@
 //! Bounded, append-only aliases shared by rendering and reads within a live thread.
 //! Step snapshots retain their assignments; aliases are not persisted across resume or fork.
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -29,7 +30,17 @@ pub(crate) struct SkillLocator {
 
 impl From<String> for SkillLocator {
     fn from(value: String) -> Self {
-        let alias_source = value.split_once('/').and_then(|(root, suffix)| {
+        let alias_source = Self::parse_alias_source(&value);
+        Self {
+            value,
+            alias_source,
+        }
+    }
+}
+
+impl SkillLocator {
+    pub(crate) fn parse_alias_source(value: &str) -> Option<SkillSourceKind> {
+        value.split_once('/').and_then(|(root, suffix)| {
             if suffix.is_empty() {
                 return None;
             }
@@ -48,11 +59,7 @@ impl From<String> for SkillLocator {
             ]
             .into_iter()
             .find(|source| alias_prefix(source) == Some(prefix))
-        });
-        Self {
-            value,
-            alias_source,
-        }
+        })
     }
 }
 
@@ -148,9 +155,15 @@ struct AliasBudget {
 }
 
 #[derive(Clone, Debug)]
-struct AliasRoot {
-    name: String,
-    value: Arc<str>,
+pub(crate) struct AliasRoot {
+    pub(crate) name: String,
+    pub(crate) value: Arc<str>,
+}
+
+impl AliasRoot {
+    pub(crate) fn line(&self) -> String {
+        format!("- `{}` = `{}`", self.name, self.value)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -210,17 +223,49 @@ impl AliasPlan {
         }
     }
 
-    pub(crate) fn shorten(&self, locator: &str) -> Option<String> {
+    /// Keep mappings already printed in this context window valid across inventory changes and resume.
+    pub(crate) fn preserve_host_roots(&mut self, published: &BTreeMap<String, String>) {
+        if published.is_empty() {
+            return;
+        }
+        let current = std::mem::take(&mut self.roots);
+        self.known_roots.clear();
+        let mut next = 0;
+        for (name, path) in published {
+            let value = Arc::<str>::from(path.as_str());
+            self.known_roots.insert(Arc::clone(&value));
+            self.roots.push(AliasRoot {
+                name: name.clone(),
+                value,
+            });
+        }
+        for mut root in current {
+            if self.known_roots.insert(Arc::clone(&root.value)) {
+                while published.contains_key(&format!("r{next}")) {
+                    next += 1;
+                }
+                root.name = format!("r{next}");
+                next += 1;
+                self.roots.push(root);
+            }
+        }
+    }
+
+    pub(crate) fn root_for_locator(&self, locator: &str) -> Option<&AliasRoot> {
         self.roots
             .iter()
-            .filter_map(|root| {
-                let suffix = locator
-                    .strip_prefix(root.value.trim_end_matches('/'))?
-                    .strip_prefix('/')?;
-                Some((root, suffix))
+            .filter(|root| {
+                locator
+                    .strip_prefix(root.value.trim_end_matches('/'))
+                    .is_some_and(|suffix| suffix.starts_with('/'))
             })
-            .max_by_key(|(root, _)| root.value.len())
-            .map(|(root, suffix)| format!("{}/{suffix}", root.name))
+            .max_by_key(|root| root.value.len())
+    }
+
+    pub(crate) fn shorten(&self, locator: &str) -> Option<String> {
+        let root = self.root_for_locator(locator)?;
+        let suffix = &locator[root.value.trim_end_matches('/').len()..];
+        Some(format!("{}{suffix}", root.name))
     }
 
     fn expand(&self, alias: &str) -> Option<String> {
@@ -233,15 +278,12 @@ impl AliasPlan {
         self.roots
             .iter()
             .filter(|root| used.contains(&root.name))
-            .map(|root| format!("- `{}` = `{}`", root.name, root.value))
+            .map(AliasRoot::line)
             .collect()
     }
 
     pub(crate) fn root_lines(&self) -> Vec<String> {
-        self.roots
-            .iter()
-            .map(|root| format!("- `{}` = `{}`", root.name, root.value))
-            .collect()
+        self.roots.iter().map(AliasRoot::line).collect()
     }
 }
 

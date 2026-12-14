@@ -112,7 +112,8 @@ pub(crate) fn serialize_tiered_input(
         let item = match item {
             RolloutItem::ResponseItem(item) => sanitize_response_item_for_memories(&item.item),
             RolloutItem::InterAgentCommunication(message) => Some(message.to_model_input_item()),
-            RolloutItem::SessionMeta(_)
+            RolloutItem::DynamicToolsUpdated { .. }
+            | RolloutItem::SessionMeta(_)
             | RolloutItem::InterAgentCommunicationMetadata { .. }
             | RolloutItem::Compacted(_)
             | RolloutItem::TurnContext(_)
@@ -121,7 +122,7 @@ pub(crate) fn serialize_tiered_input(
             | RolloutItem::SecurityRiskScore(_)
             | RolloutItem::TokenUsageRecord(_)
             | RolloutItem::RetainedContext(_)
-            | RolloutItem::EventMsg(_) => None,
+            | RolloutItem::EventMsg { .. } => None,
         };
         let Some(mut item) = item else { continue };
         if let ResponseItem::Message { content, .. } = &mut item {
@@ -149,7 +150,8 @@ pub(crate) fn serialize_tiered_input(
                 arguments,
                 ..
             } if name == "request_user_input"
-                && ToolName::new(namespace.clone(), name).is_default_namespace() =>
+                && (namespace.as_deref() == Some("message_user")
+                    || ToolName::new(namespace.clone(), name).is_default_namespace()) =>
             {
                 user_input_calls.insert(call_id.clone(), arguments.clone());
                 None

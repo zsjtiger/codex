@@ -8,6 +8,7 @@ use codex_protocol::protocol::HookOutputEntryKind;
 use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::HookRunSummary;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::PathUri;
 use serde_json::Value;
 
 use super::common;
@@ -26,13 +27,19 @@ pub struct PreToolUseRequest {
     pub turn_id: String,
     pub subagent: Option<common::SubagentHookContext>,
     pub cwd: AbsolutePathBuf,
+    /// Local tool cwd for hook stdin. Remote commands leave this unset to retain
+    /// the host cwd. The hook process still runs in `cwd`.
+    pub tool_cwd: Option<PathUri>,
+    pub tool_target_is_remote: Option<bool>,
     pub transcript_path: Option<PathBuf>,
     pub model: String,
     pub permission_mode: String,
     pub tool_name: String,
     pub matcher_aliases: Vec<String>,
     pub tool_use_id: String,
+    pub parent_tool_use_id: Option<String>,
     pub tool_input: Value,
+    pub review_only: bool,
 }
 
 #[derive(Debug)]
@@ -52,33 +59,39 @@ struct PreToolUseHandlerData {
     updated_input: Option<Value>,
 }
 
+fn select_handlers<'a>(
+    handlers: &'a [ConfiguredHandler],
+    request: &PreToolUseRequest,
+) -> Vec<&'a ConfiguredHandler> {
+    let matcher_inputs = common::matcher_inputs(&request.tool_name, &request.matcher_aliases);
+    dispatcher::matching_handlers(handlers, HookEventName::PreToolUse, &matcher_inputs)
+        .filter(|handler| !request.review_only || handler.can_apply_control_effects())
+        .collect()
+}
+
 pub(crate) fn preview(
     handlers: &[ConfiguredHandler],
     request: &PreToolUseRequest,
 ) -> Vec<HookRunSummary> {
-    let matcher_inputs = common::matcher_inputs(&request.tool_name, &request.matcher_aliases);
-    dispatcher::select_handlers_for_matcher_inputs(
-        handlers,
-        HookEventName::PreToolUse,
-        &matcher_inputs,
-    )
-    .into_iter()
-    .map(|handler| {
-        common::hook_run_for_tool_use(dispatcher::running_summary(&handler), &request.tool_use_id)
-    })
-    .collect()
+    select_handlers(handlers, request)
+        .into_iter()
+        .map(|handler| {
+            common::hook_run_for_tool_use(
+                dispatcher::running_summary(handler),
+                &request.tool_use_id,
+            )
+        })
+        .collect()
 }
 
 pub(crate) async fn run(
     engine: &ClaudeHooksEngine,
     request: PreToolUseRequest,
 ) -> PreToolUseOutcome {
-    let matcher_inputs = common::matcher_inputs(&request.tool_name, &request.matcher_aliases);
-    let matched = dispatcher::select_handlers_for_matcher_inputs(
-        &engine.handlers,
-        HookEventName::PreToolUse,
-        &matcher_inputs,
-    );
+    let matched: Vec<_> = select_handlers(&engine.handlers, &request)
+        .into_iter()
+        .cloned()
+        .collect();
     if matched.is_empty() {
         return PreToolUseOutcome {
             hook_events: Vec::new(),
@@ -171,7 +184,9 @@ fn latest_updated_input(
 /// Handler selection may include internal matcher aliases, but hook stdin keeps
 /// the canonical `tool_name` so audit logs and downstream policy decisions stay
 /// stable. Shell-like tools pass `{ "command": ... }` as `tool_input`; MCP
-/// tools pass their resolved JSON arguments.
+/// tools pass their resolved JSON arguments. Local commands can expose their
+/// execution cwd here, independently of the directory used to launch hooks.
+/// Remote commands retain the host cwd; remote cwd reporting is deferred.
 fn command_input(request: &PreToolUseRequest) -> Result<Value, serde_json::Error> {
     let subagent = SubagentCommandInputFields::from(request.subagent.as_ref());
     serde_json::to_value(PreToolUseCommandInput {
@@ -180,13 +195,21 @@ fn command_input(request: &PreToolUseRequest) -> Result<Value, serde_json::Error
         agent_id: subagent.agent_id,
         agent_type: subagent.agent_type,
         transcript_path: crate::schema::NullableString::from_path(request.transcript_path.clone()),
-        cwd: request.cwd.display().to_string(),
+        workspace_roots: None,
+        cwd: common::command_input_cwd(request.cwd.as_ref(), request.tool_cwd.as_ref()),
+        tool_target_is_remote: request.tool_target_is_remote,
         hook_event_name: "PreToolUse".to_string(),
         model: request.model.clone(),
         permission_mode: request.permission_mode.clone(),
         tool_name: request.tool_name.clone(),
         tool_input: request.tool_input.clone(),
         tool_use_id: request.tool_use_id.clone(),
+        parent_tool_use_id: request.parent_tool_use_id.clone(),
+        workspace_cwd: request
+            .parent_tool_use_id
+            .as_ref()
+            .map(|_| request.cwd.display().to_string()),
+        review_only: request.review_only,
     })
 }
 
@@ -293,6 +316,11 @@ fn parse_completed(
         },
     }
 
+    if let Some(reason) = common::apply_failure_policy(handler, &mut status, &mut entries) {
+        should_block = true;
+        block_reason = Some(reason);
+    }
+
     let completed = HookCompletedEvent {
         turn_id,
         run: dispatcher::completed_summary(handler, &run_result, status, entries),
@@ -311,10 +339,11 @@ fn parse_completed(
 }
 
 fn serialization_failure_outcome(hook_events: Vec<HookCompletedEvent>) -> PreToolUseOutcome {
+    let block_reason = common::failure_block_reason(&hook_events);
     PreToolUseOutcome {
         hook_events,
-        should_block: false,
-        block_reason: None,
+        should_block: block_reason.is_some(),
+        block_reason,
         additional_contexts: Vec::new(),
         updated_input: None,
     }
@@ -350,6 +379,36 @@ mod tests {
         let input = command_input(&request).expect("serialize command input");
 
         assert_eq!(input["tool_name"], "apply_patch");
+    }
+
+    #[test]
+    fn command_input_marks_recorded_reviews_and_omits_live_marker() {
+        let mut request = request_for_tool_use("call-review");
+        let mut expected = command_input(&request).expect("serialize live command input");
+        assert_eq!(expected.get("review_only"), None);
+
+        request.review_only = true;
+        expected["review_only"] = serde_json::json!(true);
+        assert_eq!(
+            command_input(&request).expect("serialize review command input"),
+            expected,
+        );
+    }
+
+    #[test]
+    fn command_input_uses_tool_cwd_with_its_own_path_convention() {
+        for (uri, expected) in [
+            ("file:///repo-B", "/repo-B"),
+            ("file:///C:/repo-B", r"C:\repo-B"),
+        ] {
+            let mut request = request_for_tool_use("call-cwd");
+            let original = command_input(&request).unwrap();
+            request.tool_cwd = Some(codex_utils_path_uri::PathUri::parse(uri).unwrap());
+            let actual = command_input(&request).unwrap();
+            let mut expected_input = original;
+            expected_input["cwd"] = serde_json::json!(expected);
+            assert_eq!(actual, expected_input);
+        }
     }
 
     #[test]
@@ -764,6 +823,25 @@ mod tests {
 
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].run.id, runs[0].id);
+
+        let mut handler = handler();
+        handler.on_failure = codex_config::HookFailurePolicy::Block;
+        let completed = common::serialization_failure_hook_events_for_tool_use(
+            vec![handler],
+            Some(request.turn_id.clone()),
+            "serialize failed".into(),
+            &request.tool_use_id,
+        );
+        let outcome = super::serialization_failure_outcome(completed);
+        assert!(outcome.should_block);
+        assert_eq!(
+            outcome.block_reason,
+            Some(
+                "PreToolUse hook failed. This hook is configured to block continuation on failure."
+                    .to_string()
+            )
+        );
+        assert_eq!(outcome.hook_events[0].run.status, HookRunStatus::Blocked);
     }
 
     fn handler() -> ConfiguredHandler {
@@ -778,6 +856,8 @@ mod tests {
             matcher: Some(crate::engine::HookMatcher::new("^Bash$").expect("valid matcher")),
             timeout_sec: 5,
             status_message: None,
+            on_failure: Default::default(),
+            include_workspace_roots: false,
             additional_context_limit: Default::default(),
             source_path: test_path_buf("/tmp/hooks.json").abs().into(),
             source: codex_protocol::protocol::HookSource::User,
@@ -792,6 +872,8 @@ mod tests {
 
     fn run_result(exit_code: Option<i32>, stdout: &str, stderr: &str) -> HandlerRunResult {
         HandlerRunResult {
+            encrypted_context: Vec::new(),
+            structured_content: None,
             context_metadata: codex_protocol::models::ContentItemMetadata::harness(),
             started_at: 1,
             completed_at: 2,
@@ -809,13 +891,17 @@ mod tests {
             turn_id: "turn-1".to_string(),
             subagent: None,
             cwd: test_path_buf("/tmp").abs(),
+            tool_cwd: None,
+            tool_target_is_remote: None,
             transcript_path: None,
             model: "gpt-test".to_string(),
             permission_mode: "default".to_string(),
             tool_name: "Bash".to_string(),
             matcher_aliases: Vec::new(),
             tool_use_id: tool_use_id.to_string(),
+            parent_tool_use_id: None,
             tool_input: serde_json::json!({ "command": "echo hello" }),
+            review_only: false,
         }
     }
 }

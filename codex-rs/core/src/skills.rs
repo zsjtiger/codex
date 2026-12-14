@@ -2,21 +2,29 @@ use crate::config::Config;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
+use crate::session::turn_context::TurnEnvironment;
+use crate::tools::sandboxing::configured_windows_sandbox_selection;
 use codex_analytics::InvocationType;
 use codex_analytics::SkillInvocation;
 use codex_analytics::SkillInvocationLocation;
 use codex_analytics::TrackEventsContext;
 use codex_analytics::build_track_events_context;
 use codex_core_plugins::PluginsManager;
-use codex_exec_server::ExecutorFileSystem;
+use codex_exec_server::FileSystemSandboxContext;
 use codex_extension_api::SkillInvocationInput;
 use codex_extension_api::SkillInvocationKind;
+use codex_features::Feature;
+use codex_file_system::EnvironmentAccess;
+use codex_file_system::EnvironmentAccessKey;
 use codex_otel::SkillInvocationEvent;
 use codex_otel::SkillInvocationType;
 use codex_otel::sanitize_metric_tag_value;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::SkillScope;
 use codex_skills::SkillMetadata;
 use codex_skills_extension::HostSkillsLoadInput;
+use codex_skills_extension::HostSkillsRead;
+use codex_skills_extension::HostSkillsSnapshot;
 use codex_skills_extension::InjectedHostSkillPrompts;
 use codex_skills_extension::detect_implicit_skill_invocation;
 use codex_skills_extension::record_plugin_turn_usage;
@@ -44,19 +52,20 @@ pub(crate) fn skills_load_input_from_config(
 
 /// Pair repository discovery inputs with their captured filesystem owner.
 /// Keep preparation synchronous so it adds no nested startup or resume future.
-pub(crate) fn skills_load_input_for_environments(
+pub(crate) fn skills_load_input_for_environments<'a>(
     config: &Config,
     plugins_manager: &PluginsManager,
     effective_skill_roots: Vec<PluginSkillRoot>,
-    environments: &TurnEnvironmentSnapshot,
-) -> (HostSkillsLoadInput, Option<Arc<dyn ExecutorFileSystem>>) {
-    // Preserve primary-repository discovery independently of the host config cwd.
-    let workspace = environments.primary().and_then(|environment| {
+    environments: &'a TurnEnvironmentSnapshot,
+) -> (HostSkillsLoadInput, Option<&'a TurnEnvironment>) {
+    // TODO(anp): Discover repository skills in each selected environment using its filesystem.
+    let environment = environments.resolve_env(/*target*/ None).ok();
+    let workspace = environment.and_then(|environment| {
         environment
             .cwd()
             .to_abs_path()
             .ok()
-            .map(|cwd| (cwd, environment.environment.get_filesystem()))
+            .map(|cwd| (cwd, environment))
     });
     let (cwd, fs) = match workspace {
         Some((cwd, fs)) => (cwd, Some(fs)),
@@ -70,7 +79,127 @@ pub(crate) fn skills_load_input_for_environments(
     .with_plugin_skill_snapshots(
         plugins_manager.plugin_skill_snapshots_for_config(&config.plugins_config_input()),
     );
+    let input = match fs {
+        Some(environment) => input.with_environment_id(&environment.selection.environment_id),
+        None => input,
+    };
     (input, fs)
+}
+
+/// The snapshot and configuration resolved with one turn's filesystem access.
+pub(crate) struct HostSkillDiscovery {
+    pub(crate) input: Arc<HostSkillsLoadInput>,
+    // TODO(anp): Cache and refresh repository skills by environment and filesystem access.
+    pub(crate) repository: Option<(PathUri, EnvironmentAccessKey)>,
+    pub(crate) snapshot: Arc<HostSkillsSnapshot>,
+}
+
+pub(crate) fn pathless_host_skills_enabled(turn: &TurnContext, model_info: &ModelInfo) -> bool {
+    model_info
+        .pathless_host_skills
+        .unwrap_or_else(|| turn.config.features.enabled(Feature::PathlessHostSkills))
+}
+
+fn fallback_host_skill_sandbox(turn: &TurnContext, cwd: PathUri) -> FileSystemSandboxContext {
+    let mut sandbox = FileSystemSandboxContext::from_permission_profile(
+        turn.config.permissions.effective_permission_profile(),
+        cwd,
+    );
+    sandbox.windows_sandbox_selection = configured_windows_sandbox_selection(
+        turn.config.effective_local_windows_sandbox_type(),
+        turn.windows_sandbox_level,
+        &sandbox.cwd,
+    );
+    sandbox
+}
+
+impl Session {
+    pub(crate) fn host_skill_reads(
+        self: &Arc<Self>,
+        turn: &Arc<TurnContext>,
+        environments: &TurnEnvironmentSnapshot,
+    ) -> HostSkillsRead {
+        let sandbox = if let Some(local) = environments.local() {
+            let grants = turn.granted_permissions(&local.selection.environment_id);
+            local.sandbox_context(grants)
+        } else {
+            fallback_host_skill_sandbox(turn, PathUri::from_abs_path(&turn.config.cwd))
+        };
+        let session = Arc::downgrade(self);
+        let turn = Arc::clone(turn);
+        HostSkillsRead {
+            file_system: self
+                .services
+                .turn_environments
+                .environment_manager()
+                .host_filesystem(),
+            sandbox,
+            on_invocation: Box::new(move |invocation| {
+                let session = session.upgrade();
+                let turn = Arc::clone(&turn);
+                Box::pin(async move {
+                    if let Some(session) = session {
+                        emit_implicit_skill_invocation(&session, &turn, invocation).await;
+                    }
+                })
+            }),
+        }
+    }
+
+    #[tracing::instrument(name = "skills.host.snapshot_for_step", skip_all)]
+    pub(crate) async fn host_skills_for_step(
+        &self,
+        turn: &TurnContext,
+        environments: &TurnEnvironmentSnapshot,
+    ) -> Arc<HostSkillsSnapshot> {
+        let Some(cached) = turn.extension_data.get::<HostSkillDiscovery>() else {
+            return turn.skills_snapshot();
+        };
+        let environment = environments.resolve_env(/*target*/ None).ok();
+        let workspace = environment.and_then(|environment| {
+            let cwd = environment.cwd().to_abs_path().ok()?;
+            let grants = turn.granted_permissions(&environment.selection.environment_id);
+            Some((environment, cwd, environment.fs_accessor(grants)))
+        });
+        let repository = workspace
+            .as_ref()
+            .map(|(environment, _, access)| (environment.cwd().clone(), access.cache_key()));
+        if cached.repository == repository {
+            return Arc::clone(&cached.snapshot);
+        }
+
+        let cwd = workspace
+            .as_ref()
+            .map_or_else(|| turn.config.cwd.clone(), |(_, cwd, _)| cwd.clone());
+        let input = cached.input.for_cwd(cwd);
+        let input = Arc::new(match &workspace {
+            Some((environment, _, _)) => {
+                input.with_environment_id(&environment.selection.environment_id)
+            }
+            None => input,
+        });
+        let snapshot = Box::pin(
+            self.services
+                .skills_service
+                .snapshot_for_config_on_executor(
+                    &input,
+                    workspace.as_ref().map(|(environment, _, access)| {
+                        (
+                            environment.environment().filesystem_ref(),
+                            access as &dyn EnvironmentAccess,
+                        )
+                    }),
+                ),
+        )
+        .await;
+        let snapshot = Arc::new(snapshot);
+        turn.extension_data.insert(HostSkillDiscovery {
+            input,
+            repository,
+            snapshot: Arc::clone(&snapshot),
+        });
+        snapshot
+    }
 }
 
 pub(crate) async fn emit_explicit_skill_invocations(
@@ -184,6 +313,14 @@ pub(crate) async fn maybe_emit_implicit_skill_invocation(
     ) else {
         return;
     };
+    emit_implicit_skill_invocation(sess, turn_context, invocation).await;
+}
+
+async fn emit_implicit_skill_invocation(
+    sess: &Session,
+    turn_context: &TurnContext,
+    invocation: SkillInvocation,
+) {
     let skill_name = invocation.skill_name.clone();
     let (skill_resource, seen_key) = match &invocation.location {
         SkillInvocationLocation::Host { path, scope } => {
@@ -269,3 +406,7 @@ pub(crate) async fn maybe_emit_implicit_skill_invocation(
             vec![invocation],
         );
 }
+
+#[cfg(test)]
+#[path = "skills_tests.rs"]
+mod tests;

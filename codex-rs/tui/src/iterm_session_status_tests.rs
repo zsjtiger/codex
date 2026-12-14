@@ -1,6 +1,7 @@
 use std::io;
 
 use codex_terminal_detection::Multiplexer;
+use codex_terminal_detection::TerminalBackend;
 use codex_terminal_detection::TerminalInfo;
 use codex_terminal_detection::TerminalName;
 use crossterm::Command;
@@ -12,9 +13,9 @@ use super::ProgramStatus;
 use super::ProgramStatusKind;
 use super::SessionStatusState;
 use super::SetTerminalProgramStatus;
-use super::TerminalProgramStatusSupport;
 use super::sanitize_iterm_session_detail;
-use super::terminal_program_status_support;
+use crate::terminal_capabilities::TerminalProgramStatusSupport;
+use crate::terminal_capabilities::terminal_program_status_support;
 
 #[test]
 fn encodes_iterm_session_status_fields() {
@@ -30,6 +31,7 @@ fn encodes_iterm_session_status_fields() {
     ] {
         let mut value = String::new();
         SetTerminalProgramStatus {
+            id: None,
             status,
             iterm_detail: detail,
             emit_iterm_status: true,
@@ -51,6 +53,7 @@ fn encodes_iterm_session_status_fields() {
 fn encodes_generic_program_status() {
     let mut encoded = String::new();
     SetTerminalProgramStatus {
+        id: None,
         status: ProgramStatus::Working,
         iterm_detail: "ignored",
         emit_iterm_status: false,
@@ -77,12 +80,14 @@ fn detail_is_safe_bounded_osc_text() {
 fn clear_empties_every_owned_field() {
     let mut combined = String::new();
     ClearTerminalProgramStatus {
+        id: None,
         emit_iterm_status: true,
     }
     .write_ansi(&mut combined)
     .expect("encode combined terminal program status clear");
     let mut generic = String::new();
     ClearTerminalProgramStatus {
+        id: None,
         emit_iterm_status: false,
     }
     .write_ansi(&mut generic)
@@ -146,6 +151,7 @@ fn cache_changes_only_after_a_successful_write() {
 #[test]
 fn selects_protocols_for_terminal_environment() {
     let direct_iterm = TerminalInfo {
+        backend: None,
         name: TerminalName::Iterm2,
         term_program: Some("iTerm.app".to_string()),
         version: Some("3.7.0".to_string()),
@@ -206,4 +212,50 @@ fn selects_protocols_for_terminal_environment() {
         ),
         generic_protocol
     );
+    assert_eq!(
+        terminal_program_status_support(
+            &TerminalInfo {
+                backend: Some(TerminalBackend::Vte {
+                    version: Some(5204)
+                }),
+                ..direct_iterm
+            },
+            /*stdout_is_terminal*/ true,
+            /*screen_active*/ false,
+        ),
+        no_protocols
+    );
+}
+
+#[test]
+fn selects_protocols_for_vte_backends() {
+    for name in [TerminalName::GnomeTerminal, TerminalName::Vte] {
+        for (version, osc_7501) in [
+            (Some(5204), false),
+            (Some(5300), false),
+            (Some(5399), false),
+            (Some(5400), true),
+            (Some(7600), true),
+            (None, true),
+        ] {
+            let terminal = TerminalInfo {
+                name,
+                term_program: None,
+                version: None,
+                term: None,
+                multiplexer: None,
+                backend: Some(TerminalBackend::Vte { version }),
+            };
+            assert_eq!(
+                terminal_program_status_support(
+                    &terminal, /*stdout_is_terminal*/ true, /*screen_active*/ false,
+                ),
+                TerminalProgramStatusSupport {
+                    osc_7501,
+                    osc_21337: false,
+                },
+                "terminal {name:?}, VTE backend version={version:?}"
+            );
+        }
+    }
 }

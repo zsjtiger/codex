@@ -29,6 +29,9 @@ mod login_tests;
 #[path = "oauth_session_request_tests.rs"]
 mod request_tests;
 
+#[path = "oauth_session_device_tests.rs"]
+mod device_tests;
+
 #[path = "oauth_session_storage_tests.rs"]
 mod storage_tests;
 
@@ -57,7 +60,22 @@ fn config(server: &MockServer) -> OAuthSessionConfig {
         resource: Some("https://gateway.example.test/codex".to_string()),
         scopes: vec!["openid".to_string(), "gateway.inference".to_string()],
         redirect_port: None,
+        credentials_store: Default::default(),
     }
+}
+
+fn device_config(server: &MockServer) -> OAuthSessionConfig {
+    OAuthSessionConfig {
+        device_authorization_url: Some(format!("{}/devicecode", server.uri())),
+        ..config(server)
+    }
+}
+
+fn approved_device_tokens() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "access_token": "device-access", "refresh_token": "device-refresh",
+        "token_type": "Bearer", "expires_in": 3600,
+    }))
 }
 
 fn loopback_config() -> OAuthSessionConfig {
@@ -69,6 +87,7 @@ fn loopback_config() -> OAuthSessionConfig {
         resource: None,
         scopes: Vec::new(),
         redirect_port: None,
+        credentials_store: Default::default(),
     }
 }
 
@@ -938,17 +957,12 @@ async fn invalid_grant_recovers_external_credentials_with_a_bounded_retry() {
                 .mount(&server)
                 .await;
         }
-        if retry_status == Some(400) {
-            let mut cached = Arc::clone(&manager.state.cached_token).lock_owned().await;
-            cached.token = manager.load_token().expect("initial credential");
-            assert!(matches!(
-                manager
-                    .refresh(&mut cached, &super::RefreshPolicy::WhenExpired)
-                    .await
-                    .expect("bounded recovery"),
-                super::RefreshOutcome::LoginRequired
-            ));
-        } else {
+        let attempt = manager
+            .start_reauth_if_required()
+            .await
+            .expect("bounded recovery");
+        assert_eq!(attempt.is_some(), retry_status == Some(400));
+        if retry_status != Some(400) {
             let expected = if retry_status.is_some() {
                 "retried-access"
             } else {
@@ -1099,7 +1113,11 @@ async fn failed_save_retains_rotation_without_overwriting_a_new_external_login()
                 .mount(&server)
                 .await;
         }
-        assert!(manager.resolve_access_token().await.is_err());
+        if recovery == Recovery::RetrySave {
+            assert!(manager.start_reauth_if_required().await.is_err());
+        } else {
+            assert!(manager.resolve_access_token().await.is_err());
+        }
         std::fs::remove_dir(&path).expect("unblock credential persistence");
         std::fs::rename(&backup, &path).expect("restore old store");
         assert_eq!(

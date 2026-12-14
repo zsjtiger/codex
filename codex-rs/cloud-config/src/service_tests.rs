@@ -16,6 +16,7 @@ use codex_config::CloudConfigFragment;
 use codex_config::CloudConfigTomlBundle;
 use codex_config::CloudRequirementsFragment;
 use codex_config::CloudRequirementsTomlBundle;
+use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::ConfigBuilder;
 use codex_login::AuthKeyringBackendKind;
@@ -580,6 +581,9 @@ async fn get_bundle_allows_eligible_workspace_plans_and_writes_cache() {
     for plan_type in [
         "business",
         "ent26",
+        "hc_consumption",
+        "law",
+        "finserv",
         "enterprise_cbp_automation",
         "enterprise_cbp_usage_based",
         "enterprise",
@@ -641,6 +645,46 @@ async fn get_bundle_allows_agent_identity_business_plan() {
             .join(CLOUD_CONFIG_BUNDLE_CACHE_FILENAME)
             .exists()
     );
+}
+
+#[test]
+fn policy_url_follows_the_account_unless_configured() {
+    let commercial = "https://chatgpt.com/backend-api/";
+    let gov = "https://gov.chatgpt.com/backend-api/";
+    for (configured, fedramp, expected) in [
+        (None, false, commercial),
+        (None, true, gov),
+        (Some(commercial), true, commercial),
+    ] {
+        assert_eq!(
+            crate::backend::policy_base_url(configured, fedramp),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn managed_account_check_ignores_local_url() -> std::io::Result<()> {
+    let home = tempdir()?;
+    let config = ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .loader_overrides(codex_config::LoaderOverrides::without_managed_config_for_tests())
+        .cli_overrides(vec![(
+            "chatgpt_base_url".into(),
+            "https://local.example".into(),
+        )])
+        .cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(
+                "allowed_model_providers = ['openai']",
+            ),
+        )
+        .build()
+        .await?;
+    assert_eq!(
+        crate::account_check_base_url(&config.config_layer_stack, /*fedramp*/ true),
+        "https://gov.chatgpt.com/backend-api/"
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -1347,7 +1391,7 @@ async fn production_loader_recovers_startup_timeouts_in_background() {
         codex_home.path().to_path_buf(),
         CLOUD_CONFIG_BUNDLE_TIMEOUT,
     );
-    let (loader, _) = crate::bundle_loader::cloud_config_bundle_loader_for_service(service);
+    let (loader, _) = crate::bundle_loader::managed_config_bundle_loader_for_service(service);
     let (initial, ()) = tokio::join!(loader.get(), async {
         fetcher.request_started.notified().await;
         tokio::time::advance(CLOUD_CONFIG_BUNDLE_TIMEOUT + Duration::from_millis(1)).await;
@@ -1427,7 +1471,7 @@ async fn production_loader_restores_normal_refresh_interval_after_non_timeout_er
         codex_home.path().to_path_buf(),
         CLOUD_CONFIG_BUNDLE_TIMEOUT,
     );
-    let (loader, _) = crate::bundle_loader::cloud_config_bundle_loader_for_service(service);
+    let (loader, _) = crate::bundle_loader::managed_config_bundle_loader_for_service(service);
     let (initial, ()) = tokio::join!(loader.get(), async {
         fetcher.request_started.notified().await;
         tokio::time::advance(CLOUD_CONFIG_BUNDLE_TIMEOUT + Duration::from_millis(1)).await;
@@ -1499,7 +1543,7 @@ async fn production_loader_refreshes_later_configs_and_preserves_failed_refreshe
         codex_home.path().to_path_buf(),
         CLOUD_CONFIG_BUNDLE_TIMEOUT,
     );
-    let (loader, _) = crate::bundle_loader::cloud_config_bundle_loader_for_service(service);
+    let (loader, _) = crate::bundle_loader::managed_config_bundle_loader_for_service(service);
 
     let (first, second) = tokio::join!(loader.get(), loader.get());
     assert_eq!(first, Ok(Some(initial_bundle.clone())));
@@ -1556,7 +1600,7 @@ async fn each_loader_owns_refresh_until_its_last_clone_is_dropped() {
         CLOUD_CONFIG_BUNDLE_TIMEOUT,
     );
     let (loader, original_task) =
-        crate::bundle_loader::cloud_config_bundle_loader_for_service(service);
+        crate::bundle_loader::managed_config_bundle_loader_for_service(service);
     let cloned_loader = loader.clone();
     assert_eq!(loader.get().await, Ok(Some(test_bundle())));
     fetcher.request_started.notified().await;
@@ -1582,7 +1626,7 @@ async fn each_loader_owns_refresh_until_its_last_clone_is_dropped() {
         CLOUD_CONFIG_BUNDLE_TIMEOUT,
     );
     let (replacement_loader, replacement_task) =
-        crate::bundle_loader::cloud_config_bundle_loader_for_service(replacement_service);
+        crate::bundle_loader::managed_config_bundle_loader_for_service(replacement_service);
     assert_eq!(replacement_loader.get().await, Ok(Some(test_bundle())));
     replacement_fetcher.request_started.notified().await;
 
@@ -1629,7 +1673,7 @@ async fn dropping_loader_cancels_in_flight_startup_and_refresh() {
             codex_home.path().to_path_buf(),
             CLOUD_CONFIG_BUNDLE_TIMEOUT,
         );
-        let (loader, _) = crate::bundle_loader::cloud_config_bundle_loader_for_service(service);
+        let (loader, _) = crate::bundle_loader::managed_config_bundle_loader_for_service(service);
         if starts_from_cache {
             assert_eq!(loader.get().await, Ok(Some(test_bundle())));
             tokio::task::yield_now().await;

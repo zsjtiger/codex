@@ -147,6 +147,9 @@ async fn end_to_end_login_flow_persists_auth_json() -> Result<()> {
         port: 0,
         open_browser: false,
         force_state: Some(state),
+        workspace_login: None,
+        add_account_login: None,
+        saved_accounts: Default::default(),
         forced_chatgpt_workspace_id: Some(vec![chatgpt_account_id.to_string()]),
         codex_streamlined_login: false,
         auth_keyring_backend_kind: AuthKeyringBackendKind::Direct,
@@ -202,6 +205,7 @@ async fn end_to_end_login_flow_persists_auth_json() -> Result<()> {
         format!("{callback_url}?code=abc&state=test_state_123.onboarding_entrypoint=life_sciences");
     let resp = client.get(&url).send().await?;
     assert_eq!(resp.status(), 302);
+    assert_eq!(resp.headers()["connection"], "close");
     let success_url = resp.headers()["location"].to_str()?;
     let success_url = Url::parse(success_url)?;
     assert_eq!(success_url.origin(), Url::parse(&callback_url)?.origin());
@@ -258,6 +262,9 @@ async fn hosted_login_redirects_to_configured_open_app_url() -> Result<()> {
         port: 0,
         open_browser: false,
         force_state: Some("streamlined_state".to_string()),
+        workspace_login: None,
+        add_account_login: None,
+        saved_accounts: Default::default(),
         forced_chatgpt_workspace_id: None,
         codex_streamlined_login: false,
         login_success_page: LoginSuccessPage::Hosted {
@@ -311,6 +318,9 @@ async fn creates_missing_codex_home_dir() -> Result<()> {
         port: 0,
         open_browser: false,
         force_state: Some(state),
+        workspace_login: None,
+        add_account_login: None,
+        saved_accounts: Default::default(),
         forced_chatgpt_workspace_id: None,
         codex_streamlined_login: false,
         auth_keyring_backend_kind: AuthKeyringBackendKind::Direct,
@@ -354,6 +364,9 @@ async fn login_server_includes_forced_workspaces_as_one_query_param() -> Result<
         port: 0,
         open_browser: false,
         force_state: Some(state),
+        workspace_login: None,
+        add_account_login: None,
+        saved_accounts: Default::default(),
         forced_chatgpt_workspace_id: Some(vec![
             WORKSPACE_ID_ALLOWED.to_string(),
             WORKSPACE_ID_SECOND_ALLOWED.to_string(),
@@ -398,6 +411,9 @@ async fn forced_chatgpt_workspace_id_mismatch_blocks_login() -> Result<()> {
         port: 0,
         open_browser: false,
         force_state: Some(state.clone()),
+        workspace_login: None,
+        add_account_login: None,
+        saved_accounts: Default::default(),
         forced_chatgpt_workspace_id: Some(vec![WORKSPACE_ID_ALLOWED.to_string()]),
         codex_streamlined_login: false,
         auth_keyring_backend_kind: AuthKeyringBackendKind::Direct,
@@ -461,6 +477,9 @@ async fn oauth_access_denied_missing_entitlement_blocks_login_with_clear_error()
         port: 0,
         open_browser: false,
         force_state: Some(state.clone()),
+        workspace_login: None,
+        add_account_login: None,
+        saved_accounts: Default::default(),
         forced_chatgpt_workspace_id: None,
         codex_streamlined_login: false,
         auth_keyring_backend_kind: AuthKeyringBackendKind::Direct,
@@ -532,6 +551,9 @@ async fn oauth_access_denied_unknown_reason_uses_generic_error_page() -> Result<
         port: 0,
         open_browser: false,
         force_state: Some(state.clone()),
+        workspace_login: None,
+        add_account_login: None,
+        saved_accounts: Default::default(),
         forced_chatgpt_workspace_id: None,
         codex_streamlined_login: false,
         auth_keyring_backend_kind: AuthKeyringBackendKind::Direct,
@@ -651,9 +673,10 @@ async fn falls_back_to_registered_fallback_port_when_default_port_is_in_use() ->
     let actual_port = server.actual_port;
     let auth_url = server.auth_url.clone();
     server.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(2), server.block_until_done())
+    server
+        .block_until_done()
         .await
-        .expect("login server should shut down after cancel");
+        .expect_err("cancelling the fallback login should not report success");
 
     assert_eq!(actual_port, FALLBACK_LOGIN_PORT);
     assert!(auth_url.contains(&format!(
@@ -682,6 +705,9 @@ async fn cancels_previous_login_server_when_port_is_in_use() -> Result<()> {
         port: 0,
         open_browser: false,
         force_state: Some("cancel_state".to_string()),
+        workspace_login: None,
+        add_account_login: None,
+        saved_accounts: Default::default(),
         forced_chatgpt_workspace_id: None,
         codex_streamlined_login: false,
         auth_keyring_backend_kind: AuthKeyringBackendKind::Direct,
@@ -706,6 +732,9 @@ async fn cancels_previous_login_server_when_port_is_in_use() -> Result<()> {
         port: login_port,
         open_browser: false,
         force_state: Some("cancel_state_2".to_string()),
+        workspace_login: None,
+        add_account_login: None,
+        saved_accounts: Default::default(),
         forced_chatgpt_workspace_id: None,
         codex_streamlined_login: false,
         auth_keyring_backend_kind: AuthKeyringBackendKind::Direct,

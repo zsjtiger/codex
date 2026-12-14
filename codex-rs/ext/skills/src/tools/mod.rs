@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -40,6 +41,7 @@ use crate::catalog::SkillSourceLocation;
 use crate::sources::SkillProviders;
 use crate::state::SkillsSessionState;
 use crate::state::SkillsThreadState;
+use crate::step_state::HostReads;
 use crate::step_state::SkillToolAuthoritySelector;
 use crate::step_state::SkillsStepState;
 use crate::telemetry::ActiveSkillTurnMetrics;
@@ -50,8 +52,11 @@ mod list;
 mod read;
 mod schema;
 
+pub(crate) use list::listed_name;
+
 const SKILLS_NAMESPACE: &str = "skills";
 const MAX_HANDLE_BYTES: usize = 2_048;
+const MAX_AMBIGUOUS_SKILL_CHOICES: usize = 16;
 const MAX_SKILL_RESPONSE_BYTES: usize = 512 * 1024;
 
 pub(crate) fn skill_tools(
@@ -59,20 +64,23 @@ pub(crate) fn skill_tools(
     session_store: &ExtensionData,
     thread_store: &ExtensionData,
     step_store: &ExtensionData,
-) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>> {
+) -> Vec<Arc<dyn ToolExecutor>> {
     let Some(thread_state) = thread_store.get::<SkillsThreadState>() else {
         return Vec::new();
     };
     let Some(step_state) = step_store.get::<SkillsStepState>() else {
         return Vec::new();
     };
-    if !step_state.tools_enabled {
+    if !step_state.tools_enabled && step_state.host_reads.is_none() {
         return Vec::new();
     }
     let mcp_resources = session_store
         .get::<SkillsSessionState>()
         .and_then(|state| state.mcp_resources.clone());
     let analytics = SkillAnalytics::from_stores(session_store, thread_store);
+    let metrics = step_store
+        .get::<Arc<dyn ExtensionMetrics>>()
+        .map(|metrics| Arc::clone(metrics.as_ref()));
     let context = SkillToolContext {
         thread_id: thread_store.level_id().to_string(),
         providers,
@@ -81,16 +89,23 @@ pub(crate) fn skill_tools(
         analytics,
         step_state,
     };
-    let mut tools: Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>> = vec![
+    if !context.step_state.tools_enabled {
+        return vec![Arc::new(read::ReadTool { context, metrics })];
+    }
+    let mut tools: Vec<Arc<dyn ToolExecutor>> = vec![
         Arc::new(list::ListTool {
             context: context.clone(),
         }),
         Arc::new(read::ReadTool {
             context: context.clone(),
+            metrics: metrics.clone(),
         }),
     ];
     if context.step_state.discovery_v2 {
-        tools.push(Arc::new(installations::InstallationsTool { context }));
+        tools.push(Arc::new(installations::InstallationsTool {
+            context,
+            metrics,
+        }));
     }
     tools
 }
@@ -217,7 +232,9 @@ impl SkillToolContext {
     fn matching_packages<'a>(
         &'a self,
         package: &SkillLocator,
-    ) -> Vec<(&'a SkillCatalogEntry, SkillSourceLocation)> {
+        reads: Option<&HostReads>,
+        source: Option<&InstallationSource>,
+    ) -> Result<Vec<(&'a SkillCatalogEntry, SkillSourceLocation)>, FunctionCallError> {
         let catalog = &self.step_state.catalog.merged;
         let matching_entries = |resolved_package: &str, alias_source: Option<&SkillSourceKind>| {
             catalog
@@ -236,14 +253,88 @@ impl SkillToolContext {
                 })
                 .collect::<Vec<_>>()
         };
-        let exact = matching_entries(package.as_str(), /*alias_source*/ None);
-        if !exact.is_empty() || package.alias_source().is_none() {
-            return exact;
+        let locator = package.as_str();
+        let exact = matching_entries(locator, /*alias_source*/ None);
+        if !exact.is_empty() || locator.starts_with("skill://") {
+            return Ok(exact);
         }
-        let resolved_package = self.step_state.catalog.aliases.resolve(package);
-        resolved_package.map_or_else(Vec::new, |resolved| {
-            matching_entries(&resolved, package.alias_source())
-        })
+        if let Some(source) = package.alias_source() {
+            let resolved = self.step_state.catalog.aliases.resolve(package);
+            return Ok(resolved.map_or_else(Vec::new, |id| matching_entries(&id, Some(source))));
+        }
+
+        let mut named = catalog
+            .entries
+            .iter()
+            .filter(|entry| entry.is_model_visible())
+            .filter(|entry| {
+                entry.name == locator
+                    || listed_name(&entry.name) == locator
+                    || (reads.is_some() && entry.prompt_name.as_deref() == Some(locator))
+            })
+            .filter_map(|entry| {
+                entry.source_locations().find_map(|source| {
+                    SkillToolAuthority::from_authority(&source.authority)?;
+                    Some((entry, source))
+                })
+            })
+            .collect::<Vec<_>>();
+        // Only names can address host packages. Their internal IDs are native paths.
+        if let Some(reads) = reads
+            && let Some(host) = &self.step_state.host_catalog
+        {
+            for entry in &host.entries {
+                if entry.authority.kind != SkillSourceKind::Host
+                    || !entry.enabled
+                    || (!entry.prompt_visible && reads.settings.get() != Some(&entry.id))
+                {
+                    continue;
+                }
+                if entry.name == locator
+                    || (locator.contains('@') && entry.read_locator() == locator)
+                {
+                    named.push((entry, entry.primary_source()));
+                }
+            }
+        }
+        // A merged package may match through an installation other than its primary source.
+        if named.len() > 1
+            && reads.is_some()
+            && let Some(filter) = source
+        {
+            named.retain(|(entry, _)| {
+                entry
+                    .source_locations()
+                    .any(|location| filter.matches(&location))
+            });
+        }
+        // Separate environments can each have an installation of the same package.
+        if let Some(((_, first), rest)) = named.split_first()
+            && rest.iter().any(|(_, source)| {
+                source.authority != first.authority || source.package != first.package
+            })
+        {
+            if reads.is_some() {
+                let mut seen = HashSet::new();
+                let choices = named
+                    .iter()
+                    .filter(|(_, source)| seen.insert((&source.authority, &source.package)))
+                    .take(MAX_AMBIGUOUS_SKILL_CHOICES)
+                    .map(|(entry, source)| {
+                        format!("{} ({})", entry.read_locator(), source.authority.kind)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "Ambiguous skill name. Retry skills.read with one of these package values: {choices}"
+                )));
+            }
+            return Err(FunctionCallError::RespondToModel(
+                "skill name is ambiguous; use skills.list and pass the package for the intended skill"
+                    .to_string(),
+            ));
+        }
+        Ok(named)
     }
 }
 
@@ -321,13 +412,6 @@ pub(crate) enum SkillToolAuthority {
 }
 
 impl SkillToolAuthority {
-    fn selector(&self) -> SkillToolAuthoritySelector {
-        match self {
-            Self::Cloud => SkillToolAuthoritySelector::Cloud,
-            Self::Executor { .. } => SkillToolAuthoritySelector::Executor,
-        }
-    }
-
     pub(crate) fn from_authority(authority: &SkillAuthority) -> Option<Self> {
         match &authority.kind {
             SkillSourceKind::Cloud if authority.id == CODEX_APPS_MCP_SERVER_NAME => {
@@ -424,14 +508,15 @@ fn serialized_len(value: &impl Serialize) -> Result<usize, FunctionCallError> {
 
 fn skill_json_output<T: Serialize>(
     value: &T,
-    authority: SkillToolAuthoritySelector,
+    authority: impl Into<SkillSourceKind>,
 ) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
     let value = serde_json::to_value(value).map_err(|err| {
         FunctionCallError::Fatal(format!("failed to serialize tool output: {err}"))
     })?;
     let output = JsonToolOutput::new(value);
-    Ok(match authority {
-        SkillToolAuthoritySelector::Cloud => Box::new(output.with_external_context()),
-        SkillToolAuthoritySelector::Executor => Box::new(output),
+    Ok(if authority.into() == SkillSourceKind::Cloud {
+        Box::new(output.with_external_context())
+    } else {
+        Box::new(output)
     })
 }

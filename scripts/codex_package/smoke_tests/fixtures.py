@@ -6,6 +6,7 @@ import subprocess
 import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Self
 
@@ -116,6 +117,10 @@ metrics_exporter = "none"
             environment=environment,
         )
 
+    @cached_property
+    def cli_version_banner(self) -> str:
+        return self.run("--version").stdout
+
     def run(
         self,
         *arguments: str,
@@ -208,7 +213,12 @@ def code_mode_host_debug_symbols(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Path:
     target = pytestconfig.getoption("package_target")
-    binaries = {"codex", "codex-app-server", "codex-code-mode-host"}
+    binaries = {
+        "codex",
+        "codex-app-server",
+        "codex-code-mode-host",
+        "codex-exec-server",
+    }
     if "windows" in target:
         binaries.update({"codex-command-runner", "codex-windows-sandbox-setup"})
 

@@ -3,7 +3,6 @@
 use super::*;
 use codex_exec_server::DiscoverV2CapabilitiesResponse;
 use codex_exec_server::DiscoveredPluginFiles;
-use codex_exec_server::EnvironmentManager;
 use codex_exec_server::ExecutorCapabilityDiscoveryV2Snapshot;
 use codex_exec_server::ExecutorPlugin;
 use codex_exec_server::ExecutorSkill;
@@ -31,7 +30,8 @@ fn installation(
                         path: PathUri::parse(
                             "file:///plugins/local-name/1/.codex-plugin/plugin.json",
                         )?,
-                        contents: r#"{"name":"local-name"}"#.to_string(),
+                        contents: r#"{"name":"local-name","description":"Deploy work."}"#
+                            .to_string(),
                     },
                     mcp_config: None,
                     apps_config: None,
@@ -56,7 +56,6 @@ fn installation(
 #[tokio::test]
 async fn v2_steps_refresh_metadata_and_preserve_separate_environments() -> TestResult {
     let provider = Arc::new(ExecutorSkillProvider::new_with_restriction_product(
-        Arc::new(EnvironmentManager::default_for_tests()),
         /*restriction_product*/ None,
     ));
     let dependencies = Some(SkillDependencies {
@@ -92,10 +91,10 @@ async fn v2_steps_refresh_metadata_and_preserve_separate_environments() -> TestR
             });
     }
     let query = SkillListQuery {
-        turn_id: "turn-1".to_string(),
+        turn_id: Some("turn-1".to_string()),
         executor_roots: Vec::new(),
-        resolved_executor_roots: Vec::new(),
         host_snapshot: None,
+        include_plugin_descriptions: false,
         include_host_skills: false,
         include_bundled_skills: false,
         include_cloud_skills: false,
@@ -103,6 +102,13 @@ async fn v2_steps_refresh_metadata_and_preserve_separate_environments() -> TestR
         executor_capability_discovery: None,
         executor_capability_discovery_v2: Some(snapshots.clone()),
     };
+    let mut grouped = query.clone();
+    grouped.include_plugin_descriptions = true;
+    let projected = provider.list(grouped).await?;
+    assert_eq!(
+        projected.entries[0].plugin_description.as_deref(),
+        Some("Deploy work.")
+    );
     // Standalone skills without discovery-root metadata use the skills namespace.
     let mut fallback_query = query.clone();
     for snapshot in fallback_query
@@ -114,6 +120,7 @@ async fn v2_steps_refresh_metadata_and_preserve_separate_environments() -> TestR
     }
     let fallback = provider.list(fallback_query).await?;
     assert_eq!(fallback.entries.len(), 4);
+    assert_eq!(fallback.entries[0].plugin_description, None);
     assert_eq!(
         fallback.entries[1].id.0,
         "skill://skills/executor/skills/dashboard"
@@ -284,27 +291,30 @@ async fn v2_steps_refresh_metadata_and_preserve_separate_environments() -> TestR
 
 #[tokio::test]
 async fn v2_empty_failed_and_partial_results_never_load_legacy_roots() -> TestResult {
-    let provider = ExecutorSkillProvider::new_with_restriction_product(
-        Arc::new(EnvironmentManager::default_for_tests()),
-        /*restriction_product*/ None,
-    );
+    let provider =
+        ExecutorSkillProvider::new_with_restriction_product(/*restriction_product*/ None);
     let successful = installation("executor-a")?;
     let failed = ExecutorCapabilityDiscoveryV2Snapshot {
         environment_id: "executor-b".to_string(),
         result: Err("discovery unavailable".to_string()),
     };
+    let root = SelectedCapabilityRoot {
+        id: "legacy".to_string(),
+        location: CapabilityRootLocation::Environment {
+            environment_id: "unavailable-legacy-executor".to_string(),
+            path: PathUri::parse("file:///legacy").unwrap(),
+        },
+    };
+    let access = FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS);
     let query = |snapshots| SkillListQuery {
-        turn_id: "turn-1".to_string(),
-        // A legacy lookup would report an unavailable environment. V2 must ignore this root.
-        executor_roots: vec![SelectedCapabilityRoot {
-            id: "legacy".to_string(),
-            location: CapabilityRootLocation::Environment {
-                environment_id: "unavailable-legacy-executor".to_string(),
-                path: PathUri::parse("file:///legacy").unwrap(),
-            },
+        turn_id: Some("turn-1".to_string()),
+        // V2 must ignore this unavailable legacy root.
+        executor_roots: vec![AccessedSelectedCapabilityRoot {
+            root: &root,
+            fs: &access,
         }],
-        resolved_executor_roots: Vec::new(),
         host_snapshot: None,
+        include_plugin_descriptions: false,
         include_host_skills: false,
         include_bundled_skills: false,
         include_cloud_skills: false,

@@ -1,10 +1,12 @@
 use codex_protocol::permissions::FileSystemSandboxPolicyContext;
+use codex_protocol::request_permissions::RequestPermissionProfile;
 use codex_protocol::request_permissions::RequestPermissionsArgs;
 use codex_sandboxing::policy_transforms::normalize_additional_permissions_with_context;
 use codex_utils_path_uri::LegacyAppPathString;
 use serde_json::Value;
 
 use crate::function_tool::FunctionCallError;
+use crate::session::turn_context::TurnEnvironment;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
@@ -13,16 +15,73 @@ use crate::tools::context::boxed_tool_output;
 use crate::tools::handlers::function_tool_environment;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::handlers::selected_executor;
+use crate::tools::handlers::shell_spec::PERMISSIONS_NAMESPACE;
+use crate::tools::handlers::shell_spec::REQUEST_PERMISSIONS_TOOL_NAME;
 use crate::tools::handlers::shell_spec::create_request_permissions_tool;
-use crate::tools::handlers::shell_spec::request_permissions_tool_description;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::registry::with_updated_function_input;
+use crate::tools::sandboxing::ApprovalAction;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use serde::Deserialize;
 
-pub struct RequestPermissionsHandler;
+#[derive(Default)]
+pub struct RequestPermissionsHandler {
+    pub(crate) per_environment_context: bool,
+}
+
+/// Literal paths are resolved in the selected environment. Entries such as
+/// `project_roots` stay symbolic until the grant is applied.
+pub(crate) struct PreparedPermissionRequest {
+    pub(crate) environment_id: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) permissions: RequestPermissionProfile,
+}
+
+impl PreparedPermissionRequest {
+    /// The caller selects the executor from the tool arguments before resolving permission paths.
+    pub(crate) fn parse(
+        arguments: &str,
+        turn_environment: &TurnEnvironment,
+    ) -> Result<Self, FunctionCallError> {
+        let sandbox_context =
+            turn_environment.sandbox_context(/*additional_permissions*/ None);
+        let context = sandbox_context.policy_context();
+        let mut arguments: Value = parse_arguments(arguments)?;
+        resolve_permission_path_strings(&mut arguments, &context)?;
+        let mut args: RequestPermissionsArgs =
+            serde_json::from_value(arguments).map_err(|err| {
+                FunctionCallError::RespondToModel(format!(
+                    "failed to parse function arguments: {err}"
+                ))
+            })?;
+        args.permissions =
+            normalize_additional_permissions_with_context(args.permissions.into(), &context)
+                .map(RequestPermissionProfile::from)
+                .map_err(FunctionCallError::RespondToModel)?;
+        if args.permissions.is_empty() {
+            return Err(FunctionCallError::RespondToModel(
+                "request_permissions requires at least one permission".to_string(),
+            ));
+        }
+        Ok(Self {
+            environment_id: turn_environment.selection.environment_id.clone(),
+            reason: args.reason,
+            permissions: args.permissions,
+        })
+    }
+
+    pub(crate) fn approval_action(&self, call_id: &str, turn_id: &str) -> ApprovalAction {
+        ApprovalAction::RequestPermissions {
+            id: call_id.to_owned(),
+            environment_id: self.environment_id.clone(),
+            turn_id: turn_id.to_owned(),
+            reason: self.reason.clone(),
+            permissions: self.permissions.clone(),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct RequestPermissionsEnvironmentArgs {
@@ -32,17 +91,14 @@ struct RequestPermissionsEnvironmentArgs {
 
 impl ToolExecutor<ToolInvocation> for RequestPermissionsHandler {
     fn tool_name(&self) -> ToolName {
-        ToolName::plain("request_permissions")
+        ToolName::namespaced(PERMISSIONS_NAMESPACE, REQUEST_PERMISSIONS_TOOL_NAME)
     }
 
     fn spec(&self) -> ToolSpec {
-        create_request_permissions_tool(request_permissions_tool_description())
+        create_request_permissions_tool(self.per_environment_context)
     }
 
-    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
-    where
-        ToolInvocation: 'a,
-    {
+    fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(self.handle_call(invocation))
     }
 }
@@ -72,33 +128,12 @@ impl RequestPermissionsHandler {
         };
 
         let turn_environment = selected_executor(&environments, &step_context.environments)?;
-        let sandbox_context =
-            turn_environment.sandbox_context(/*additional_permissions*/ None);
-        let context = sandbox_context.policy_context();
-        let mut arguments: Value = parse_arguments(&arguments)?;
-        resolve_permission_path_strings(&mut arguments, &context)?;
-        let mut args: RequestPermissionsArgs =
-            serde_json::from_value(arguments).map_err(|err| {
-                FunctionCallError::RespondToModel(format!(
-                    "failed to parse function arguments: {err}"
-                ))
-            })?;
-        args.permissions =
-            normalize_additional_permissions_with_context(args.permissions.into(), &context)
-                .map(codex_protocol::request_permissions::RequestPermissionProfile::from)
-                .map_err(FunctionCallError::RespondToModel)?;
-        if args.permissions.is_empty() {
-            return Err(FunctionCallError::RespondToModel(
-                "request_permissions requires at least one permission".to_string(),
-            ));
-        }
-
+        let request = PreparedPermissionRequest::parse(&arguments, turn_environment)?;
         let response = session
             .request_permissions_for_environment(
                 &step_context,
-                call_id,
-                args,
-                turn_environment.selection(),
+                call_id.into(),
+                request,
                 cancellation_token,
             )
             .await
@@ -133,9 +168,9 @@ impl CoreToolRuntime for RequestPermissionsHandler {
 
     fn with_updated_hook_input(
         &self,
-        invocation: ToolInvocation,
+        invocation: &ToolInvocation,
         mut updated_input: Value,
-    ) -> Result<ToolInvocation, FunctionCallError> {
+    ) -> Result<ToolPayload, FunctionCallError> {
         // The public permission tool accepts either spelling of this selector.
         if let Some(args) = updated_input.as_object_mut()
             && let Some(alias) = args.remove("environmentId")
