@@ -69,6 +69,14 @@ impl Drop for Sshd {
     }
 }
 
+// An unprivileged test sshd can only start sessions as its own user.
+fn local_remote_url(port: u16, remote: &Path) -> String {
+    let output = Command::new("id").arg("-un").output().unwrap();
+    assert!(output.status.success());
+    let user = String::from_utf8(output.stdout).unwrap();
+    format!("ssh://{}@127.0.0.1:{port}{}", user.trim(), remote.display())
+}
+
 fn start_sshd(dir: &Path) -> Sshd {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     start_sshd_at(dir, port)
@@ -138,7 +146,7 @@ async fn an_ssh_repository_is_added_checked_and_committed_to_over_ssh(pool: PgPo
     let environment_id = call(&state, "GET", &format!("/api/v1/threads/{chat_id}"), &token, None).await.1["environment_id"].clone();
 
     // Adding it makes a key and pins the host; the public key and fingerprint are for the person to use.
-    let url = format!("ssh://root@127.0.0.1:{}{}", sshd.port, remote.display());
+    let url = local_remote_url(sshd.port, &remote);
     let (status, created) = call(
         &state,
         "POST",
@@ -255,7 +263,7 @@ async fn a_changed_host_key_makes_the_repository_wait_for_confirmation(pool: PgP
     let token = login(&state, "rotate@example.com").await;
     let (ws_id, _) = setup(&state, &token, Some(&mock.url)).await;
 
-    let url = format!("ssh://root@127.0.0.1:{port}{}", remote.display());
+    let url = local_remote_url(port, &remote);
     let (_, created) = call(&state, "POST", &format!("/api/v1/workspaces/{ws_id}/repos/ssh"), &token, Some(json!({ "url": url }))).await;
     let repo_id = created["repo"]["id"].as_str().unwrap().to_string();
     let public_key = created["repo"]["public_key"].as_str().unwrap().to_string();

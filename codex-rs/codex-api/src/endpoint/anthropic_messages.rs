@@ -62,6 +62,16 @@ impl<T: HttpTransport> AnthropicMessagesClient<T> {
         request: ResponsesApiRequest,
         options: ResponsesOptions,
     ) -> Result<ResponseStream, ApiError> {
+        self.stream_request_with_observer(request, options, |_| {})
+            .await
+    }
+
+    pub async fn stream_request_with_observer(
+        &self,
+        request: ResponsesApiRequest,
+        options: ResponsesOptions,
+        on_encoded: impl FnOnce(bytes::Bytes),
+    ) -> Result<ResponseStream, ApiError> {
         let ResponsesOptions {
             session_id,
             thread_id,
@@ -71,6 +81,7 @@ impl<T: HttpTransport> AnthropicMessagesClient<T> {
         let body = EncodedJsonBody::encode(&build_anthropic_body(&request)).map_err(|e| {
             ApiError::Stream(format!("failed to encode Anthropic messages request: {e}"))
         })?;
+        on_encoded(body.shared_bytes().clone());
         let mut headers = extra_headers;
         headers.insert(
             HeaderName::from_static("anthropic-version"),
@@ -120,9 +131,9 @@ impl AuthProvider for AnthropicAuth {
         Ok(())
     }
 
-    fn resolve_auth_headers(&self) -> AuthHeadersFuture<'_> {
+    fn apply_auth_headers(&self, headers: HeaderMap) -> AuthHeadersFuture<'_> {
         Box::pin(async move {
-            let mut headers = self.0.resolve_auth_headers().await?;
+            let mut headers = self.0.apply_auth_headers(headers).await?;
             Self::move_bearer_to_api_key(&mut headers);
             Ok(headers)
         })
@@ -361,9 +372,11 @@ mod tests {
             stream_options: None,
             include: Vec::new(),
             prompt_cache_key: None,
+            prompt_cache_options: None,
             text: None,
             client_metadata: None,
             access_programs: None,
+            request_country: Default::default(),
         };
 
         let body = build_anthropic_body(&request);
@@ -413,6 +426,35 @@ mod tests {
                 "type": "url", "url": "https://example.com/cat.png",
             }})
         );
+    }
+
+    #[tokio::test]
+    async fn async_auth_preserves_request_headers_and_converts_the_resolved_token() {
+        struct AsyncAuth;
+
+        impl AuthProvider for AsyncAuth {
+            fn add_auth_headers(&self, _: &mut HeaderMap) -> Result<(), AuthError> {
+                panic!("credentials require async resolution")
+            }
+
+            fn apply_auth_headers(&self, mut headers: HeaderMap) -> AuthHeadersFuture<'_> {
+                Box::pin(async move {
+                    headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer refreshed"));
+                    Ok(headers)
+                })
+            }
+        }
+
+        let auth = AnthropicAuth(Arc::new(AsyncAuth));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "anthropic-version",
+            HeaderValue::from_static(ANTHROPIC_VERSION),
+        );
+        let headers = auth.apply_auth_headers(headers).await.unwrap();
+        assert_eq!(headers["anthropic-version"], ANTHROPIC_VERSION);
+        assert_eq!(headers["x-api-key"], "refreshed");
+        assert!(!headers.contains_key(AUTHORIZATION));
     }
 
     #[test]

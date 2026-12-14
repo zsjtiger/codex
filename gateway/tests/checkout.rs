@@ -430,14 +430,16 @@ async fn a_running_command_takes_input_and_its_terminal_can_be_resized(pool: PgP
     let plain_base = base.clone();
     let plain_pid = plain.clone();
     let plain_run = tokio::spawn(async move {
-        call(&plain_state, "POST", &plain_base, &plain_token, Some(json!({ "command": "echo hi", "process_id": plain_pid }))).await
+        call(&plain_state, "POST", &plain_base, &plain_token, Some(json!({ "command": "forever", "process_id": plain_pid }))).await
     });
     wait_for_process(&mock, &plain).await;
     let (status, _) = call(&state, "POST", &format!("{base}/{plain}/input"), &token, Some(json!({ "text": "x" }))).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let (status, _) = call(&state, "POST", &format!("{base}/{plain}/resize"), &token, Some(json!({ "rows": 24, "cols": 80 }))).await;
     assert_eq!(status, StatusCode::CONFLICT, "a command without a terminal has no size");
-    plain_run.await.unwrap();
+    let (status, _) = call(&state, "POST", &format!("{base}/{plain}/stop"), &token, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(plain_run.await.unwrap().0, StatusCode::OK);
 
     // An interactive command: text goes to its standard input, which is then closed.
     let pid = Uuid::new_v4().to_string();

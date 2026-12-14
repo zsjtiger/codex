@@ -52,6 +52,16 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
         request: ResponsesApiRequest,
         options: ResponsesOptions,
     ) -> Result<ResponseStream, ApiError> {
+        self.stream_request_with_observer(request, options, |_| {})
+            .await
+    }
+
+    pub async fn stream_request_with_observer(
+        &self,
+        request: ResponsesApiRequest,
+        options: ResponsesOptions,
+        on_encoded: impl FnOnce(bytes::Bytes),
+    ) -> Result<ResponseStream, ApiError> {
         let ResponsesOptions {
             session_id,
             thread_id,
@@ -62,6 +72,7 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
             EncodedJsonBody::encode(&build_chat_completions_body(&request)).map_err(|e| {
                 ApiError::Stream(format!("failed to encode chat completions request: {e}"))
             })?;
+        on_encoded(body.shared_bytes().clone());
         let mut headers = extra_headers;
         headers.extend(build_session_headers(session_id, thread_id));
         let stream_response = self
@@ -282,9 +293,11 @@ mod tests {
             stream_options: None,
             include: Vec::new(),
             prompt_cache_key: None,
+            prompt_cache_options: None,
             text: None,
             client_metadata: None,
             access_programs: None,
+            request_country: Default::default(),
         }
     }
 

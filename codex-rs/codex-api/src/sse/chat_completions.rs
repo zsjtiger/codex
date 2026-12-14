@@ -37,6 +37,7 @@ pub(crate) fn spawn_chat_completions_stream(
         ChatCompletionsDecoder::default(),
     ));
     ResponseStream {
+        routing_affinity: None,
         rx_event,
         upstream_request_id,
         interrupt: None,
@@ -155,6 +156,8 @@ impl ChatCompletionsDecoder {
             response_id: std::mem::take(&mut self.response_id),
             token_usage: self.token_usage.take(),
             usage_metadata: None,
+            engine_timing: None,
+            reasoning_removals: None,
             end_turn: self
                 .finish_reason
                 .as_deref()

@@ -2213,15 +2213,13 @@ impl ResponsesHttpExecutor<'_> {
     pub(crate) async fn stream_wire_protocol(
         &self,
         wire_api: WireApi,
-        prompt: &Prompt,
+        prompt: &Arc<Prompt>,
         model_info: &ModelInfo,
         session_telemetry: &SessionTelemetry,
-        effort: Option<ReasoningEffortConfig>,
-        summary: ReasoningSummaryConfig,
-        service_tier: Option<String>,
+        sampling: SamplingOptions,
         responses_metadata: &CodexResponsesMetadata,
         inference_trace: &InferenceTraceContext,
-    ) -> Result<ResponseStream> {
+    ) -> Result<OpenedModelResponse> {
         let path = match wire_api {
             WireApi::ChatCompletions => "/chat/completions",
             WireApi::Anthropic => "/messages",
@@ -2240,11 +2238,7 @@ impl ResponsesHttpExecutor<'_> {
             .state
             .provider
             .include_internal_metadata(&client_setup.api_provider);
-        let transport = self.client.build_api_transport(
-            &client_setup.api_provider,
-            path,
-            client_setup.redirect_policy,
-        )?;
+        let transport = client_setup.http_transport(path)?;
         let request_auth_context = AuthRequestTelemetryContext::new(
             client_setup.auth.as_ref().map(CodexAuth::auth_mode),
             client_setup.api_auth.as_ref(),
@@ -2261,23 +2255,38 @@ impl ResponsesHttpExecutor<'_> {
         let mut request = self.client.build_responses_request(
             prompt,
             model_info,
-            effort,
-            summary,
-            service_tier,
+            sampling.reasoning_effort,
+            sampling.reasoning_summary,
+            sampling.service_tier,
             responses_metadata,
             include_internal,
         )?;
+        let history_ids = inference_trace.stripped_output_ids(&request.input);
         self.client
             .prepare_response_items_for_request(&mut request.input);
+        let thread_id = self.client.state.thread_id.to_string();
+        let kind = codex_extension_api::ModelRequestKind::Generation;
+        crate::model_request::check_budget(&self.client.request_contributors, &thread_id, kind)
+            .await?;
+        self.client.check_generation_start(responses_metadata)?;
         let interceptors = crate::model_request::prepare(
             &self.client.request_contributors,
-            &self.client.state.thread_id.to_string(),
+            &thread_id,
             &model_info.slug,
-            codex_extension_api::ModelRequestKind::Generation,
+            kind,
             &mut request.client_metadata,
         );
+        let telemetry = session_telemetry_for_request(session_telemetry, &request);
         let inference_trace_attempt = inference_trace.start_attempt();
-        inference_trace_attempt.record_started(&request);
+        let on_encoded = |wire| {
+            inference_trace_attempt.record_started(
+                wire,
+                self.client
+                    .prepared_prompt_for_trace(&inference_trace_attempt, prompt),
+                history_ids,
+                || Ok(None),
+            );
+        };
         let options = ApiResponsesOptions {
             session_id: Some(self.client.responses_session_id(responses_metadata)),
             thread_id: Some(responses_metadata.thread_id.to_string()),
@@ -2292,7 +2301,7 @@ impl ResponsesHttpExecutor<'_> {
                     client_setup.api_auth,
                 )
                 .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
-                .stream_request(request, options)
+                .stream_request_with_observer(request, options, on_encoded)
                 .await
             }
             WireApi::Anthropic => {
@@ -2302,20 +2311,21 @@ impl ResponsesHttpExecutor<'_> {
                     client_setup.api_auth,
                 )
                 .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
-                .stream_request(request, options)
+                .stream_request_with_observer(request, options, on_encoded)
                 .await
             }
             WireApi::Responses => unreachable!("handled above"),
         };
         let stream = stream.map_err(|error| self.client.state.provider.map_api_error(error))?;
-        let (stream, _) = map_response_stream(
+        Ok(OpenedModelResponse {
             stream,
-            session_telemetry.clone(),
-            inference_trace_attempt,
-            Arc::clone(&self.client.state.provider),
+            wait_for_output: false,
+            telemetry,
+            trace: inference_trace_attempt,
+            client: Arc::clone(&self.client.state),
             interceptors,
-        );
-        Ok(stream)
+            continuation: None,
+        })
     }
 
     /// Streams a turn via the OpenAI Responses API over HTTP.
@@ -3186,9 +3196,7 @@ impl ModelClientSession {
                         prompt,
                         model_info,
                         session_telemetry,
-                        effort,
-                        summary,
-                        service_tier,
+                        sampling,
                         responses_metadata,
                         inference_trace,
                     )

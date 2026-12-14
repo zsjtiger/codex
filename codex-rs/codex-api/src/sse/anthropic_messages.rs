@@ -37,6 +37,7 @@ pub(crate) fn spawn_anthropic_messages_stream(
         AnthropicMessagesDecoder::default(),
     ));
     ResponseStream {
+        routing_affinity: None,
         rx_event,
         upstream_request_id,
         interrupt: None,
@@ -249,6 +250,8 @@ impl SseDecoder for AnthropicMessagesDecoder {
                     response_id: self.response_id.clone(),
                     token_usage: Some(self.token_usage()),
                     usage_metadata: None,
+                    engine_timing: None,
+                    reasoning_removals: None,
                     end_turn: self
                         .stop_reason
                         .as_deref()
