@@ -233,3 +233,44 @@
   margin: 0;
   min-width: 0;
 }
+.ba-models article,
+.ba-models > form {
+  border: 1px solid var(--border);
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--surface);
+  margin: 16px 0;
+  overflow-wrap: anywhere;
+}
+.ba-models form,
+.ba-models .ba-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+}
+.ba-models form {
+  align-items: end;
+  margin-top: 18px;
+}
+.ba-models label {
+  max-width: 100%;
+  font-size: 14px;
+}
+.ba-models input:not([type="checkbox"]),
+.ba-models select {
+  display: block;
+  max-width: 100%;
+  margin-top: 8px;
+}
+.ba-models select {
+  color: inherit;
+  background: var(--surface);
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font: inherit;
+}
+.ba-models .ba-row + .ba-row {
+  margin-top: 8px;
+}

@@ -245,7 +245,7 @@ async fn run_turn(state: &AppState, turn_id: Uuid) -> Result<(), DispatchError> 
     .bind(turn_id)
     .fetch_one(&state.pool)
     .await?;
-    let turn = TurnRow {
+    let mut turn = TurnRow {
         thread_id: row.0,
         workspace_id: row.1,
         created_by: row.2,
@@ -261,6 +261,20 @@ async fn run_turn(state: &AppState, turn_id: Uuid) -> Result<(), DispatchError> 
         target: row.12,
     };
     let environment_id = turn.environment_id.ok_or(DispatchError::NoEnvironment)?;
+    let _grant = if crate::models::enabled() {
+        if turn.endpoint.is_some() {
+            return Err(DispatchError::Protocol("managed models require a local environment".into()));
+        }
+        let user = turn.created_by.ok_or_else(|| DispatchError::Protocol("missing model user".into()))?;
+        let available = crate::routes::models::available(&state.pool, user).await?;
+        let selected = available.into_iter().find(|m| turn.model.as_ref().is_none_or(|v| v == m))
+            .ok_or_else(|| DispatchError::Protocol("model unavailable for this account".into()))?;
+        sqlx::query("UPDATE turns SET model=m.model,managed_model=m.model,managed_input_price=m.input_price,managed_output_price=m.output_price FROM managed_models m WHERE turns.id=$1 AND m.model=$2")
+            .bind(turn_id).bind(&selected).execute(&state.pool).await?;
+        let grant = crate::models::grant(turn_id, environment_id, &selected);
+        turn.model = Some(selected);
+        Some(grant)
+    } else { None };
     let lease = state
         .runtime
         .lease(environment_id, turn.endpoint.as_deref())

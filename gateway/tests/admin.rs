@@ -309,3 +309,65 @@ async fn quotas_cover_memory_and_scheduled_jobs(pool: PgPool) {
         1
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn model_keys_are_write_only_and_audited(pool: PgPool) {
+    let state = AppState::new(pool.clone(), false, RuntimeConfig::default()).with_code(
+        codex_gateway::code::CodeConfig {
+            key: Some([5; 32]),
+            ..Default::default()
+        },
+    );
+    let (token, id) = register(&state, "manager").await;
+    let (member, _) = register(&state, "member").await;
+    sqlx::query("UPDATE users SET platform_admin=true WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let path = "/api/v1/admin/models";
+    let model = json!({"action":"save_model","model":"demo","input_price":1.2,"output_price":3,"enabled":true,"admins_only":false});
+    assert_eq!(
+        call(&state, "POST", path, &member, Some(model.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&state, "POST", path, &token, Some(model)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, data) = call(&state, "GET", path, &token, None).await;
+    let secret = "dummy-api-key";
+    let mut key = json!({"action":"add_key","model":"demo","label":"primary","provider":"http://invalid","key":secret});
+    assert_eq!(
+        call(&state, "POST", path, &token, Some(key.clone()))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    key["provider"] = data["providers"][0].clone();
+    assert_eq!(
+        call(&state, "POST", path, &token, Some(key)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, data) = call(&state, "GET", path, &token, None).await;
+    assert!(!data.to_string().contains(secret));
+    let key = &data["models"][0]["keys"][0];
+    assert_eq!(key["label"], "primary");
+    assert_eq!(
+        call(
+            &state,
+            "POST",
+            path,
+            &token,
+            Some(json!({"action":"remove_key","id":key["id"]}))
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, audit) = call(&state, "GET", "/api/v1/admin/audit", &token, None).await;
+    assert!(!audit.to_string().contains(secret));
+    assert_eq!(audit[0]["details"]["operation"], "remove_key");
+}

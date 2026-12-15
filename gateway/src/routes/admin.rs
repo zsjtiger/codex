@@ -29,7 +29,7 @@ pub(super) async fn is_admin(state: &AppState, user: &CurrentUser) -> Result<boo
     .await?)
 }
 
-struct Admin(Uuid);
+pub(super) struct Admin(pub(super) Uuid);
 impl axum::extract::FromRequestParts<AppState> for Admin {
     type Rejection = ApiError;
     async fn from_request_parts(

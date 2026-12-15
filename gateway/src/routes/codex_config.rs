@@ -54,6 +54,9 @@ fn check_key_path(key_path: &str) -> Result<(), ApiError> {
         return Err(ApiError::BadRequest(format!("'{key_path}' is not a config key path")));
     }
     let lower = key_path.to_ascii_lowercase();
+    if crate::models::enabled() && lower.split('.').any(|k| matches!(k, "model_provider" | "model_providers")) {
+        return Err(ApiError::Forbidden);
+    }
     if SECRET_WORDS.iter().any(|word| lower.contains(word)) {
         return Err(ApiError::BadRequest(format!(
             "'{key_path}' looks like a secret; keep secrets in the environment's settings, not in codex's config"

@@ -102,7 +102,7 @@ fn seal(key: &[u8; 32], token: &str) -> Result<(Vec<u8>, Vec<u8>), CodeError> {
     Ok((ciphertext, nonce_bytes))
 }
 
-fn open(key: &[u8; 32], ciphertext: &[u8], nonce: &[u8]) -> Result<String, CodeError> {
+pub(crate) fn open(key: &[u8; 32], ciphertext: &[u8], nonce: &[u8]) -> Result<String, CodeError> {
     if nonce.len() != 12 {
         return Err(CodeError::Crypto);
     }

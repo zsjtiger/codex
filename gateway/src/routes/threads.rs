@@ -712,6 +712,9 @@ async fn create_turn(
     validate::length("input", &input, 1, 100_000)?;
     if let Some(model) = &req.model {
         validate::length("model", model, 1, 100)?;
+        if crate::models::enabled() && !super::models::available(&state.pool, user.id).await?.contains(model) {
+            return Err(ApiError::Forbidden);
+        }
     }
     if let Some(effort) = &req.effort {
         validate::length("effort", effort, 1, 32)?;

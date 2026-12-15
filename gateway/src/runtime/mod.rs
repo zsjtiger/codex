@@ -233,6 +233,7 @@ impl Runtime {
             .try_clone()
             .map_err(|err| RuntimeError::Launch(err.to_string()))?;
         let mut command = tokio::process::Command::new(&local.codex_bin);
+        command.env_remove("GATEWAY_SECRET_KEY").env_remove("DATABASE_URL");
         command
             .args(["app-server", "--listen", &url])
             .env("CODEX_HOME", &home)
@@ -241,6 +242,7 @@ impl Runtime {
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
             .kill_on_drop(true);
+        crate::models::configure(&mut command, environment_id);
         // If the gateway dies without dropping its children (a signal, a crash), the app-server
         // would otherwise keep running and hold its threads, so the next gateway could not resume
         // them. On Linux the kernel kills the child when the gateway exits.

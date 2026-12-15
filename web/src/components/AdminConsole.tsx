@@ -1,3 +1,4 @@
+import { AdminModels } from "./AdminModels";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { User } from "../api/types";
@@ -32,8 +33,11 @@ type Entry = {
   actor: string;
   target: string;
   time: string;
-  action: Action;
+  action: Action | "model_change";
   details: {
+    model?: string;
+    operation?: string;
+    label?: string;
     previous?: Quotas;
     current?: Quotas;
     before: number | null;
@@ -65,7 +69,8 @@ export function AdminConsole({
   };
   const [report, setReport] = useState<Report>();
   const [audit, setAudit] = useState<Entry[]>([]);
-  const [history, setHistory] = useState(false);
+  const [tab, setTab] = useState(0);
+  const history = tab === 1;
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
@@ -81,6 +86,11 @@ export function AdminConsole({
 
   useEffect(() => {
     if (!user.platform_admin) return;
+    if (tab === 2) {
+      setLoading(false);
+      setError("");
+      return;
+    }
     let active = true;
     setLoading(true);
     setError("");
@@ -108,7 +118,7 @@ export function AdminConsole({
     return () => {
       active = false;
     };
-  }, [user.platform_admin, history, query, offset, revision]);
+  }, [user.platform_admin, tab, history, query, offset, revision]);
 
   useEffect(() => {
     if (target) dialog.current?.showModal();
@@ -171,7 +181,7 @@ export function AdminConsole({
                 ↻ {tr("刷新", "Refresh")}
               </button>
             </div>
-            {report && !history && (
+            {report && tab === 0 && (
               <div className="ba-stats">
                 {[
                   [tr("用户总数", "Users"), report.total],
@@ -190,12 +200,13 @@ export function AdminConsole({
               {[
                 tr("用户与限额", "Users & limits"),
                 tr("操作记录", "Audit log"),
+                tr("模型与密钥", "Models & keys"),
               ].map((name, i) => (
                 <button
                   key={name}
-                  aria-pressed={history === Boolean(i)}
+                  aria-pressed={tab === i}
                   onClick={() => {
-                    setHistory(Boolean(i));
+                    setTab(i);
                     setNotice("");
                   }}
                 >
@@ -203,7 +214,7 @@ export function AdminConsole({
                 </button>
               ))}
             </nav>
-            {!history && (
+            {tab === 0 && (
               <form
                 className="ba-row"
                 onSubmit={(e) => {
@@ -235,7 +246,9 @@ export function AdminConsole({
             )}
             {notice && <p role="status">{notice}</p>}
             {error && !target && <p role="alert">{error}</p>}
-            {loading ? (
+            {tab === 2 ? (
+              <AdminModels key={revision} />
+            ) : loading ? (
               <p>{tr("加载中…", "Loading…")}</p>
             ) : history ? (
               <>
@@ -264,9 +277,24 @@ export function AdminConsole({
                         <tr key={row.id}>
                           <td>{new Date(row.time).toLocaleString()}</td>
                           <td>{row.actor}</td>
-                          <td>{row.target}</td>
                           <td>
-                            {labels[row.action]}{" "}
+                            {row.action === "model_change"
+                              ? row.details.model
+                              : row.target}
+                          </td>
+                          <td>
+                            {row.action === "model_change" ? (
+                              <>
+                                {row.details.operation === "save_model"
+                                  ? tr("保存模型", "Save model")
+                                  : row.details.operation === "add_key"
+                                    ? tr("添加密钥", "Add key")
+                                    : tr("移除密钥", "Remove key")}{" "}
+                                {row.details.label}
+                              </>
+                            ) : (
+                              labels[row.action]
+                            )}{" "}
                             {row.action === "set_quotas" &&
                               fields.map((k) => (
                                 <div key={k}>

@@ -24,6 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_turn_limit(config.turns_per_minute)
         .with_object_store(storage)
         .with_code(config.code.clone());
+    codex_gateway::models::start(state.clone()).await?;
     state.runtime.spawn_reaper();
     codex_gateway::runtime::schedule::spawn_scheduler(state.clone());
     let interrupted = dispatch::recover(&state).await?;

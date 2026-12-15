@@ -4,6 +4,7 @@
 //! and the browser WebSocket at `/ws`, which is still an echo placeholder.
 
 pub mod audit;
+pub mod models;
 pub mod code;
 pub mod github;
 pub mod cors;

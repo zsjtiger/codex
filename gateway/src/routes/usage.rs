@@ -151,8 +151,10 @@ pub async fn record_usage(
     output_tokens: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO usage_records (workspace_id, user_id, thread_id, turn_id, input_tokens, output_tokens)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO usage_records (workspace_id, user_id, thread_id, turn_id, input_tokens, output_tokens, managed_model, estimated_usd)
+         SELECT $1, $2, $3, $4, $5, $6, t.managed_model,
+                ($5::bigint * t.managed_input_price + $6::bigint * t.managed_output_price) / 1000000
+         FROM (SELECT 1) anchor LEFT JOIN turns t ON t.id=$4",
     )
     .bind(workspace_id)
     .bind(user_id)

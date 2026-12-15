@@ -82,6 +82,13 @@ async fn models(
 ) -> Result<Json<Vec<ModelOption>>, ApiError> {
     let env = load(&state.pool, id).await?;
     require_role(&state.pool, env.workspace_id, user.id, Role::Member).await?;
+    if crate::models::enabled() {
+        if env.endpoint.is_some() { return Ok(Json(Vec::new())); }
+        let available = super::models::available(&state.pool,user.id).await?;
+        return Ok(Json(available.into_iter().enumerate().map(|(i,model)| ModelOption {
+            display_name:model.clone(),model,is_default:i==0,efforts:Vec::new()
+        }).collect()));
+    }
     let lease = state
         .runtime
         .lease(id, env.endpoint.as_deref())
