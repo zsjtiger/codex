@@ -339,6 +339,21 @@ impl Runtime {
         });
     }
 
+    // Interrupt only the existing app-server. Never launch a replacement for a stop request.
+    async fn existing_lease(&self, id: Uuid, endpoint: Option<&str>) -> Option<Lease> {
+        let entries = self.entries.lock().await;
+        let entry = entries.get(&id)?;
+        (entry.endpoint.as_deref() == endpoint && !entry.connection.is_closed())
+            .then(|| self.lend(entry))
+    }
+
+    /// Inspect this process without starting or reconnecting any environment.
+    pub async fn connected(&self) -> Vec<Uuid> {
+        self.entries.lock().await.iter()
+            .filter(|(_,entry)| !entry.connection.is_closed())
+            .map(|(id,_)| *id).collect()
+    }
+
     /// Number of environments that currently have a live connection.
     pub async fn live_connections(&self) -> usize {
         self.entries.lock().await.len()

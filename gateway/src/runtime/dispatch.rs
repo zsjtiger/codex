@@ -70,8 +70,14 @@ async fn drain(state: &AppState, thread_id: Uuid) {
     let lock = state.runtime.thread_lock(thread_id);
     let _turn_order = lock.lock().await;
     loop {
-        let next: Option<Uuid> = match sqlx::query_scalar(
-            "SELECT id FROM turns WHERE thread_id = $1 AND status = 'queued' ORDER BY seq LIMIT 1",
+        // Cancellation can win only before this atomic claim. Leave paused queues intact.
+        let next: Option<(Uuid, bool)> = match sqlx::query_as(
+            "UPDATE turns t SET dispatch_started_at=clock_timestamp()
+             FROM threads th LEFT JOIN environments e ON e.id=th.environment_id
+             WHERE th.id=$1 AND t.thread_id=th.id AND t.status='queued'
+               AND t.dispatch_started_at IS NULL AND NOT coalesce(e.dispatch_paused,false)
+               AND t.id=(SELECT id FROM turns WHERE thread_id=$1 AND status='queued' ORDER BY seq LIMIT 1)
+             RETURNING t.id,coalesce(e.turn_read_only,false)",
         )
         .bind(thread_id)
         .fetch_optional(&state.pool)
@@ -83,10 +89,10 @@ async fn drain(state: &AppState, thread_id: Uuid) {
                 return;
             }
         };
-        let Some(turn_id) = next else {
+        let Some((turn_id, read_only)) = next else {
             return;
         };
-        if let Err(err) = run_turn(state, turn_id).await {
+        if let Err(err) = run_turn(state, turn_id, read_only).await {
             tracing::warn!(%turn_id, %err, "turn failed");
             if let Err(db_err) = mark_failed(&state.pool, turn_id, &err.to_string()).await {
                 tracing::error!(%turn_id, %db_err, "could not record turn failure");
@@ -112,6 +118,8 @@ pub async fn recover(state: &AppState) -> Result<usize, sqlx::Error> {
     .execute(&state.pool)
     .await?;
 
+    sqlx::query("UPDATE turns SET dispatch_started_at=NULL WHERE status='queued' AND dispatch_started_at IS NOT NULL")
+        .execute(&state.pool).await?;
     let queued: Vec<Uuid> =
         sqlx::query_scalar("SELECT DISTINCT thread_id FROM turns WHERE status = 'queued'")
             .fetch_all(&state.pool)
@@ -234,7 +242,7 @@ async fn auto_commit_turn(state: &AppState, turn: &TurnRow, repo_id: Uuid) {
     }
 }
 
-async fn run_turn(state: &AppState, turn_id: Uuid) -> Result<(), DispatchError> {
+async fn run_turn(state: &AppState, turn_id: Uuid, read_only: bool) -> Result<(), DispatchError> {
     let row = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String, Option<String>, Option<String>, Option<String>, Option<Uuid>, Option<String>, Vec<Uuid>, Option<Uuid>, String, Option<String>)>(
         "SELECT th.id, th.workspace_id, t.created_by, t.input, t.model, t.effort, th.codex_thread_id, th.environment_id, e.endpoint, t.skill_ids, th.repo_id, t.kind, t.target
          FROM turns t
@@ -260,6 +268,9 @@ async fn run_turn(state: &AppState, turn_id: Uuid) -> Result<(), DispatchError> 
         kind: row.11,
         target: row.12,
     };
+    if read_only && turn.kind == "review" {
+        return Err(DispatchError::Protocol("reviews are unavailable in read-only mode".into()));
+    }
     let environment_id = turn.environment_id.ok_or(DispatchError::NoEnvironment)?;
     let _grant = if crate::models::enabled() {
         if turn.endpoint.is_some() {
@@ -390,6 +401,9 @@ async fn run_turn(state: &AppState, turn_id: Uuid) -> Result<(), DispatchError> 
         "approvalPolicy": APPROVAL_POLICY,
         "input": input_items,
     });
+    if read_only {
+        params["sandboxPolicy"] = json!({"type":"readOnly","networkAccess":false});
+    }
     if let Some(model) = &turn.model {
         params["model"] = json!(model);
     }
@@ -1041,7 +1055,7 @@ pub async fn interrupt(state: &AppState, turn_id: Uuid) -> Result<(), String> {
              FROM turns t
              JOIN threads th ON th.id = t.thread_id
              LEFT JOIN environments e ON e.id = th.environment_id
-             WHERE t.id = $1",
+             WHERE t.id = $1 AND t.status = 'running'",
     )
     .bind(turn_id)
     .fetch_one(&state.pool)
@@ -1053,9 +1067,9 @@ pub async fn interrupt(state: &AppState, turn_id: Uuid) -> Result<(), String> {
     };
     let lease = state
         .runtime
-        .lease(environment_id, endpoint.as_deref())
+        .existing_lease(environment_id, endpoint.as_deref())
         .await
-        .map_err(|err| err.to_string())?;
+        .ok_or_else(|| "running connection no longer available".to_string())?;
     lease
         .request(
             "turn/interrupt",

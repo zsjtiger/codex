@@ -1,3 +1,4 @@
+import { AdminExecution, executionLabel } from "./AdminExecution";
 import {
   AdminDashboard,
   AdminPlans,
@@ -47,9 +48,18 @@ type Entry = {
   actor: string;
   target: string;
   time: string;
-  action: Action | "model_change" | "edit_plan";
+  action:
+    | Action
+    | "model_change"
+    | "edit_plan"
+    | "runtime_control"
+    | "cancel_job"
+    | "request_interrupt";
   details: {
     model?: string;
+    job?: string;
+    name?: string;
+    environment?: string;
     operation?: string;
     label?: string;
     previous?: Quotas & { turns_per_minute?: number };
@@ -224,6 +234,9 @@ export function AdminConsole({
                 ["users", tr("用户与限额", "Users & limits")],
                 ["plans", tr("套餐管理", "Plans")],
                 ["models", tr("模型与密钥", "Models & keys")],
+                ["jobs", tr("任务管理", "Jobs")],
+                ["sandboxes", tr("沙箱", "Sandboxes")],
+                ["workers", "Worker"],
                 ["audit", tr("操作记录", "Audit log")],
               ].map(([index, name]) => (
                 <button
@@ -270,7 +283,9 @@ export function AdminConsole({
             )}
             {notice && <p role="status">{notice}</p>}
             {error && !target && <p role="alert">{error}</p>}
-            {tab === "dashboard" ? (
+            {["jobs", "sandboxes", "workers"].includes(tab) ? (
+              <AdminExecution key={tab} tab={tab} revision={revision} />
+            ) : tab === "dashboard" ? (
               <AdminDashboard revision={revision} />
             ) : tab === "plans" ? (
               <AdminPlans revision={revision} />
@@ -306,14 +321,23 @@ export function AdminConsole({
                           <td>{new Date(row.time).toLocaleString()}</td>
                           <td>{row.actor}</td>
                           <td>
-                            {row.action === "edit_plan"
-                              ? planName(row.details.current?.id, zh)
-                              : row.action === "model_change"
-                                ? row.details.model
-                                : row.target}
+                            {row.action === "runtime_control"
+                              ? row.details.name
+                              : row.action === "edit_plan"
+                                ? planName(row.details.current?.id, zh)
+                                : row.action === "model_change"
+                                  ? row.details.model
+                                  : row.target}
                           </td>
                           <td>
-                            {row.action === "edit_plan" ? (
+                            {row.action === "runtime_control" ? (
+                              executionLabel(row.details.operation ?? "", zh)
+                            ) : row.action === "request_interrupt" ||
+                              row.action === "cancel_job" ? (
+                              executionLabel(row.action, zh) +
+                              " · " +
+                              row.details.job
+                            ) : row.action === "edit_plan" ? (
                               <>
                                 {tr("更新套餐", "Edit plan")}
                                 {(["turns_per_minute", ...fields] as const).map(

@@ -502,3 +502,161 @@ async fn plan_inheritance_and_dashboard(pool: PgPool) {
         StatusCode::BAD_REQUEST
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn execution_controls_and_heartbeat(pool: PgPool) {
+    let mock = mock_app_server().await;
+    let state = AppState::new(pool.clone(), false, RuntimeConfig::default());
+    let (admin, id) = register(&state, "manager").await;
+    let (member, _) = register(&state, "member").await;
+    sqlx::query("UPDATE users SET platform_admin=true WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, thread) = setup(&state, &member, Some(&mock.url)).await;
+    let list = "/api/v1/admin/runtimes";
+    let jobs = "/api/v1/admin/jobs";
+    let beat = "/api/v1/workers/heartbeat";
+    for path in [list, jobs] {
+        assert_eq!(
+            call(&state, "GET", path, &member, None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let (status, rows) = call(&state, "GET", list, &admin, None).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert!(!rows.to_string().contains(&mock.url));
+    let control = format!("{list}/{}", rows[0]["id"].as_str().unwrap());
+    let action = |a: &str| call(&state, "POST", &control, &admin, Some(json!({"action":a})));
+    assert_eq!(
+        call(
+            &state,
+            "POST",
+            &control,
+            &member,
+            Some(json!({"action":"pause"}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(action("pause").await.0, StatusCode::OK);
+    let path = format!("/api/v1/threads/{thread}/turns");
+    for _ in 0..2 {
+        let (status, _) = call(
+            &state,
+            "POST",
+            &path,
+            &member,
+            Some(json!({"input":"sensitive message"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let (_, tasks) = call(&state, "GET", jobs, &admin, None).await;
+    assert_eq!(tasks[0]["status"], "queued");
+    assert!(!tasks.to_string().contains("sensitive message"));
+    let stop = format!("{jobs}/{}/stop", tasks[1]["id"].as_str().unwrap());
+    assert_eq!(
+        call(&state, "POST", &stop, &member, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&state, "POST", &stop, &admin, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&state, "POST", &stop, &admin, None).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(mock.requests.lock().unwrap().is_empty());
+    assert_eq!(action("read_only").await.0, StatusCode::OK);
+    assert_eq!(action("resume").await.0, StatusCode::OK);
+    assert_eq!(
+        wait_for_turn(&state, &member, &thread, 1).await["status"],
+        "completed"
+    );
+    let requests = mock.requests.lock().unwrap().clone();
+    let starts: Vec<_> = requests
+        .iter()
+        .filter(|(name, _)| name == "turn/start")
+        .collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(
+        starts[0].1["sandboxPolicy"],
+        json!({"type":"readOnly","networkAccess":false})
+    );
+    let (_, running) = call(
+        &state,
+        "POST",
+        &path,
+        &member,
+        Some(json!({"input":"SLOW interrupt me"})),
+    )
+    .await;
+    let running_id = running["id"].as_str().unwrap();
+    for _ in 0..100 {
+        let (_, rows) = call(&state, "GET", jobs, &admin, None).await;
+        if rows[0]["status"] == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        call(
+            &state,
+            "POST",
+            &format!("{jobs}/{running_id}/stop"),
+            &admin,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        mock.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| method == "turn/interrupt")
+    );
+    wait_for_turn(&state, &member, &thread, 2).await;
+    let (_, issued) = action("issue_monitor").await;
+    let token = issued["token"].as_str().unwrap();
+    let metrics = json!({"cores":4,"load_one":0.4,"memory_total_mb":8000,"memory_available_mb":5000,"disk_free_mb":2000,"service_reachable":true});
+    assert_eq!(
+        call(&state, "POST", beat, &admin, Some(metrics.clone()))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(&state, "POST", beat, token, Some(metrics.clone()))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, rows) = call(&state, "GET", list, &admin, None).await;
+    assert_eq!(rows[0]["online"], true);
+    assert_eq!(rows[0]["connected"], true);
+    assert_eq!(rows[0]["cores"], 4);
+    assert!(!rows.to_string().contains(token));
+    sqlx::query("UPDATE worker_monitors SET last_seen=now()-interval '91 seconds'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&state, "GET", list, &admin, None).await.1[0]["online"],
+        false
+    );
+    assert_eq!(action("revoke_monitor").await.0, StatusCode::OK);
+    assert_eq!(
+        call(&state, "POST", beat, token, Some(metrics)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, audit) = call(&state, "GET", "/api/v1/admin/audit", &admin, None).await;
+    assert!(!audit.to_string().contains(token));
+    assert_eq!(audit[0]["details"]["operation"], "revoke_monitor");
+}

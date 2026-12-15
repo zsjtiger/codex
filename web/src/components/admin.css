@@ -358,3 +358,30 @@
   max-height: 90dvh;
   overflow-y: auto;
 }
+.ba-execution select {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  font: inherit;
+}
+.ba-execution .ba-scroll .ba-row {
+  gap: 6px;
+}
+.ba-execution .ba-scroll button {
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.ba-execution .ba-secret {
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 14px;
+}
+.ba-secret input {
+  display: block;
+  width: 100%;
+  margin: 12px 0;
+}
