@@ -142,7 +142,7 @@ function ReplyActions({ turn, reply, onFeedback, onRegenerate, onSaveDocument, o
 
   return (
     <div className="reply-actions">
-      <button type="button" className="reply-action" onClick={copy} aria-label={copied ? "Copied" : "Copy"} title={copied ? "Copied" : "Copy"}>
+      <button type="button" className="reply-action" onClick={copy} aria-label={copied ? tx("Copied") : tx("Copy")} title={copied ? tx("Copied") : tx("Copy")}>
         <CopyIcon />
       </button>
       {"speechSynthesis" in window && (

@@ -474,11 +474,11 @@ button.primary:disabled { opacity: 0.5; cursor: default; }
 .slash-empty { padding: 8px 10px; font-size: 13px; }
 
 /* Actions under an assistant reply */
-.reply-actions { display: flex; align-items: center; gap: 4px; margin: 6px 0 14px 4px; }
-.reply-action { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: none; background: none; border-radius: 8px; color: var(--text-muted); cursor: pointer; }
+.reply-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 14px 4px; }
+.reply-action { display: inline-flex; flex: none; white-space: nowrap; align-items: center; justify-content: center; width: 30px; height: 30px; border: none; background: none; border-radius: 8px; color: var(--text-muted); cursor: pointer; }
 .reply-action:hover { background: var(--hover); color: var(--text); }
 .reply-action-on { color: var(--accent); }
-.reply-time { font-size: 13px; margin-left: 6px; }
+.reply-time { white-space: nowrap; font-size: 13px; margin-left: 6px; }
 
 /* Thread page: the reply list scrolls, and the composer stays at the bottom of the window */
 .home-thread { flex: 1; min-height: 0; padding-bottom: 0; align-items: stretch; }
@@ -1129,7 +1129,7 @@ html.desktop .app { height: 100vh; margin-top: 0; }
 .pd-viewer-body pre { margin: 0; white-space: pre-wrap; font-size: 13px; line-height: 1.6; }
 @media (max-width: 760px) { .pd-files { grid-template-columns: 1fr; } .pd-tree { border-right: 0; border-bottom: 1px solid var(--border); } .pd-facts { grid-template-columns: 1fr; } .pd-field { grid-template-columns: 1fr; gap: 2px; } }
 .pd-frontmatter { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 12px; white-space: pre-wrap; }
-.reply-fork { width: auto; padding: 0 8px; font-size: 12px; }
+.reply-suggest, .reply-revert, .reply-fork { width: auto; padding: 0 8px; font-size: 12px; }
 
 
 /* The files of a code chat's checkout: a collapsed tree under the preview bar. */

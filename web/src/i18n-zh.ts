@@ -747,4 +747,9 @@ addChinese({
   "Review uncommitted changes": "审查未提交的改动",
   "Compact the conversation": "压缩对话",
   "Fork": "分支",
+  "Suggest next": "建议下一步",
+  "Suggesting…": "生成建议中…",
+  "Revert to before": "回退到此轮前",
+  "Reverted": "已回退",
+  "Rewind the chat to before this turn? The turns from here on are marked as reverted, and codex starts again from before them.": "确定回退到此轮对话之前吗？本轮及之后的对话将标记为已回退，后续对话将从本轮之前继续。",
 });
