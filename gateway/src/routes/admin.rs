@@ -62,7 +62,7 @@ async fn users(
     }
     let data:Value=sqlx::query_scalar(
         "WITH matches AS (
-            SELECT id, username, display_name, email, platform_admin, disabled, turns_per_minute, daily_tokens, monthly_tokens, max_active, created_at
+            SELECT id, username, display_name, email, platform_admin, disabled, plan_id, turns_per_minute, daily_tokens, monthly_tokens, max_active, created_at
             FROM users WHERE $1='' OR strpos(lower(concat_ws(' ',username,email,display_name)),lower($1))>0
          ), page AS (SELECT * FROM matches ORDER BY created_at DESC,id LIMIT 20 OFFSET $2),
          usage AS (
@@ -71,6 +71,7 @@ async fn users(
          )
          SELECT jsonb_build_object(
             'total',(SELECT count(*) FROM users),
+            'plans',(SELECT jsonb_object_agg(id,to_jsonb(p)) FROM account_plans p),
             'disabled',(SELECT count(*) FROM users WHERE disabled),
             'workspaces',(SELECT count(*) FROM workspaces),
             'tokens',(SELECT coalesce(sum(input+output),0) FROM usage),

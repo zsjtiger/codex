@@ -1,3 +1,9 @@
+import {
+  AdminDashboard,
+  AdminPlans,
+  planName,
+  type Plan,
+} from "./AdminOperations";
 import { AdminModels } from "./AdminModels";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
@@ -10,6 +16,7 @@ const fields = ["daily_tokens", "monthly_tokens", "max_active"] as const;
 type Quotas = Record<(typeof fields)[number], number | null>;
 type Account = User &
   Quotas & {
+    plan_id: string | null;
     username: string | null;
     disabled: boolean;
     turns_per_minute: number | null;
@@ -18,6 +25,7 @@ type Account = User &
     output: number;
   };
 type Report = {
+  plans: Record<string, Plan>;
   total: number;
   disabled: number;
   workspaces: number;
@@ -27,19 +35,27 @@ type Report = {
   users: Account[];
 };
 type Action =
-  "disable" | "enable" | "revoke" | "set_limit" | "reset_limit" | "set_quotas";
+  | "disable"
+  | "enable"
+  | "revoke"
+  | "set_limit"
+  | "reset_limit"
+  | "set_quotas"
+  | "assign_plan";
 type Entry = {
   id: number;
   actor: string;
   target: string;
   time: string;
-  action: Action | "model_change";
+  action: Action | "model_change" | "edit_plan";
   details: {
     model?: string;
     operation?: string;
     label?: string;
-    previous?: Quotas;
-    current?: Quotas;
+    previous?: Quotas & { turns_per_minute?: number };
+    current?: Quotas & { id?: string; turns_per_minute?: number };
+    old_plan?: string | null;
+    new_plan?: string | null;
     before: number | null;
     after: number | null;
   };
@@ -63,14 +79,17 @@ export function AdminConsole({
     disable: tr("禁用账号", "Disable account"),
     enable: tr("恢复账号", "Enable account"),
     revoke: tr("撤销所有会话", "Revoke sessions"),
+    assign_plan: tr("分配套餐", "Assign plan"),
     set_quotas: tr("更新配额", "Update quotas"),
     set_limit: tr("设置限额", "Set limit"),
     reset_limit: tr("恢复默认", "Reset limit"),
   };
   const [report, setReport] = useState<Report>();
   const [audit, setAudit] = useState<Entry[]>([]);
-  const [tab, setTab] = useState(0);
-  const history = tab === 1;
+  const [tab, setTab] = useState("dashboard");
+  const zh = locale === "zh";
+
+  const history = tab === "audit";
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
@@ -82,11 +101,12 @@ export function AdminConsole({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
+  const inherited = target?.plan_id ? report?.plans[target.plan_id] : undefined;
   const fallback = tr("默认", "Default");
 
   useEffect(() => {
     if (!user.platform_admin) return;
-    if (tab === 2) {
+    if (tab !== "users" && !history) {
       setLoading(false);
       setError("");
       return;
@@ -124,7 +144,7 @@ export function AdminConsole({
     if (target) dialog.current?.showModal();
   }, [target]);
 
-  async function change(action: Action, quotas?: Quotas) {
+  async function change(action: Action, quotas?: Quotas, plan?: string) {
     if (!target || saving) return;
     if (
       (action === "disable" || action === "revoke") &&
@@ -138,10 +158,12 @@ export function AdminConsole({
     try {
       await api(
         "PATCH",
-        `/admin/users/${target.id}`,
-        action === "set_limit"
-          ? { action, limit: Number(limit) }
-          : { action, ...quotas },
+        `/admin/users/${target.id}` + (action === "assign_plan" ? "/plan" : ""),
+        action === "assign_plan"
+          ? { plan_id: plan || null }
+          : action === "set_limit"
+            ? { action, limit: Number(limit) }
+            : { action, ...quotas },
       );
       setNotice(`${target.email} · ${labels[action]} ✓`);
       dialog.current?.close();
@@ -181,7 +203,7 @@ export function AdminConsole({
                 ↻ {tr("刷新", "Refresh")}
               </button>
             </div>
-            {report && tab === 0 && (
+            {report && tab === "users" && (
               <div className="ba-stats">
                 {[
                   [tr("用户总数", "Users"), report.total],
@@ -198,15 +220,17 @@ export function AdminConsole({
             )}
             <nav>
               {[
-                tr("用户与限额", "Users & limits"),
-                tr("操作记录", "Audit log"),
-                tr("模型与密钥", "Models & keys"),
-              ].map((name, i) => (
+                ["dashboard", tr("仪表盘", "Dashboard")],
+                ["users", tr("用户与限额", "Users & limits")],
+                ["plans", tr("套餐管理", "Plans")],
+                ["models", tr("模型与密钥", "Models & keys")],
+                ["audit", tr("操作记录", "Audit log")],
+              ].map(([index, name]) => (
                 <button
                   key={name}
-                  aria-pressed={tab === i}
+                  aria-pressed={tab === index}
                   onClick={() => {
-                    setTab(i);
+                    setTab(index);
                     setNotice("");
                   }}
                 >
@@ -214,7 +238,7 @@ export function AdminConsole({
                 </button>
               ))}
             </nav>
-            {tab === 0 && (
+            {tab === "users" && (
               <form
                 className="ba-row"
                 onSubmit={(e) => {
@@ -246,7 +270,11 @@ export function AdminConsole({
             )}
             {notice && <p role="status">{notice}</p>}
             {error && !target && <p role="alert">{error}</p>}
-            {tab === 2 ? (
+            {tab === "dashboard" ? (
+              <AdminDashboard revision={revision} />
+            ) : tab === "plans" ? (
+              <AdminPlans revision={revision} />
+            ) : tab === "models" ? (
               <AdminModels key={revision} />
             ) : loading ? (
               <p>{tr("加载中…", "Loading…")}</p>
@@ -278,12 +306,36 @@ export function AdminConsole({
                           <td>{new Date(row.time).toLocaleString()}</td>
                           <td>{row.actor}</td>
                           <td>
-                            {row.action === "model_change"
-                              ? row.details.model
-                              : row.target}
+                            {row.action === "edit_plan"
+                              ? planName(row.details.current?.id, zh)
+                              : row.action === "model_change"
+                                ? row.details.model
+                                : row.target}
                           </td>
                           <td>
-                            {row.action === "model_change" ? (
+                            {row.action === "edit_plan" ? (
+                              <>
+                                {tr("更新套餐", "Edit plan")}
+                                {(["turns_per_minute", ...fields] as const).map(
+                                  (k) =>
+                                    row.details.previous?.[k] !==
+                                      row.details.current?.[k] && (
+                                      <div key={k}>
+                                        {k === "turns_per_minute"
+                                          ? tr("轮次 / 分钟", "Turns/min")
+                                          : quotaLabels[k]}{" "}
+                                        {row.details.previous?.[k] ?? "∞"} →{" "}
+                                        {row.details.current?.[k] ?? "∞"}
+                                      </div>
+                                    ),
+                                )}
+                              </>
+                            ) : row.action === "assign_plan" ? (
+                              <>
+                                {planName(row.details.old_plan, zh)} →{" "}
+                                {planName(row.details.new_plan, zh)}
+                              </>
+                            ) : row.action === "model_change" ? (
                               <>
                                 {row.details.operation === "save_model"
                                   ? tr("保存模型", "Save model")
@@ -329,6 +381,7 @@ export function AdminConsole({
                           {[
                             tr("用户", "User"),
                             tr("状态", "Status"),
+                            tr("套餐", "Plan"),
                             tr("有效会话", "Sessions"),
                             tr("轮次 / 分钟", "Turns/min"),
                             tr(
@@ -356,8 +409,14 @@ export function AdminConsole({
                                   : tr("正常", "Active")}
                               </span>
                             </td>
+                            <td>{planName(u.plan_id, zh)}</td>
                             <td>{u.sessions}</td>
-                            <td>{u.turns_per_minute ?? fallback}</td>
+                            <td>
+                              {u.turns_per_minute ??
+                                report.plans[u.plan_id ?? ""]
+                                  ?.turns_per_minute ??
+                                fallback}
+                            </td>
                             <td>
                               {u.input.toLocaleString()} /{" "}
                               {u.output.toLocaleString()}
@@ -372,6 +431,8 @@ export function AdminConsole({
                                     setLimit(
                                       String(
                                         u.turns_per_minute ??
+                                          report.plans[u.plan_id ?? ""]
+                                            ?.turns_per_minute ??
                                           report.default_limit,
                                       ),
                                     );
@@ -437,6 +498,37 @@ export function AdminConsole({
                   </div>
                   <p>{target.email}</p>
                   <form
+                    className="ba-row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void change(
+                        "assign_plan",
+                        undefined,
+                        String(new FormData(e.currentTarget).get("plan")),
+                      );
+                    }}
+                  >
+                    <select
+                      aria-label={tr("套餐", "Plan")}
+                      name="plan"
+                      defaultValue={target.plan_id ?? ""}
+                    >
+                      <option value="">{planName(null, zh)}</option>
+                      {["free", "pro", "enterprise"].map((id) => (
+                        <option key={id} value={id}>
+                          {planName(id, zh)}
+                        </option>
+                      ))}
+                    </select>
+                    <button disabled={saving}>{labels.assign_plan}</button>
+                  </form>
+                  <p>
+                    {tr(
+                      "分配后保留个人额度，未单独设置的项目继承套餐。",
+                      "Personal overrides remain in effect. Other limits follow the plan.",
+                    )}
+                  </p>
+                  <form
                     onSubmit={(e) => {
                       e.preventDefault();
                       void change("set_limit");
@@ -500,14 +592,16 @@ export function AdminConsole({
                             k === "max_active" ? 10000 : Number.MAX_SAFE_INTEGER
                           }
                           defaultValue={target[k] ?? ""}
-                          placeholder={tr("不限", "Unlimited")}
+                          placeholder={String(
+                            inherited?.[k] ?? tr("不限", "Unlimited"),
+                          )}
                         />
                       </label>
                     ))}
                     <p>
                       {tr(
-                        "留空不限，0 暂停新任务。按 UTC 自然日和自然月统计已入账用量，已运行任务可能超额。",
-                        "Blank means unlimited. Zero blocks new jobs. Settled usage resets by UTC day and month. Running jobs can exceed quotas.",
+                        "留空继承套餐，无套餐时不限，0 暂停新任务。按 UTC 自然日和自然月统计已入账用量，已运行任务可能超额。",
+                        "Blank inherits the plan or is unlimited. Zero blocks new jobs. Settled usage resets by UTC day and month. Running jobs can exceed quotas.",
                       )}
                     </p>
                     <button className="ba-solid" disabled={saving}>

@@ -22,8 +22,10 @@ pub async fn admit(
     user: Uuid,
 ) -> Result<bool, sqlx::Error> {
     let policy: Option<(Option<i32>, Option<i32>, Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT turns_per_minute, max_active, daily_tokens, monthly_tokens FROM users
-         WHERE id=$1 AND NOT disabled FOR UPDATE",
+        "SELECT coalesce(u.turns_per_minute,p.turns_per_minute), coalesce(u.max_active,p.max_active),
+                coalesce(u.daily_tokens,p.daily_tokens), coalesce(u.monthly_tokens,p.monthly_tokens)
+         FROM users u LEFT JOIN account_plans p ON p.id=u.plan_id
+         WHERE u.id=$1 AND NOT u.disabled FOR UPDATE OF u",
     )
     .bind(user)
     .fetch_optional(&mut **tx)

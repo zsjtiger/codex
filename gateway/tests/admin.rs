@@ -371,3 +371,134 @@ async fn model_keys_are_write_only_and_audited(pool: PgPool) {
     assert!(!audit.to_string().contains(secret));
     assert_eq!(audit[0]["details"]["operation"], "remove_key");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn plan_inheritance_and_dashboard(pool: PgPool) {
+    let state = AppState::new(pool.clone(), false, RuntimeConfig::default());
+    let (admin, id) = register(&state, "manager").await;
+    let (token, user) = register(&state, "member").await;
+    sqlx::query("UPDATE users SET platform_admin=true WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let plans = "/api/v1/admin/plans";
+    let dashboard = "/api/v1/admin/dashboard?days=7";
+    let account = format!("/api/v1/admin/users/{user}");
+    let assign = format!("{account}/plan");
+    for path in [plans, dashboard] {
+        assert_eq!(
+            call(&state, "GET", path, &token, None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        call(&state, "GET", plans, &admin, None)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    for (actor, plan, status) in [
+        (&token, "free", 403),
+        (&admin, "unknown", 400),
+        (&admin, "free", 204),
+    ] {
+        assert_eq!(
+            call(
+                &state,
+                "PATCH",
+                &assign,
+                actor,
+                Some(json!({"plan_id":plan}))
+            )
+            .await
+            .0
+            .as_u16(),
+            status
+        );
+    }
+    assert_eq!(
+        call(
+            &state,
+            "PATCH",
+            &format!("/api/v1/admin/users/{id}/plan"),
+            &admin,
+            Some(json!({"plan_id":"pro"}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let update = format!("{plans}/free");
+    let limits =
+        json!({"daily_tokens":100,"monthly_tokens":null,"turns_per_minute":5,"max_active":1});
+    assert_eq!(
+        call(&state, "PATCH", &update, &token, Some(limits.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&state, "PATCH", &update, &admin, Some(limits)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (ws, _) = setup(&state, &token, None).await;
+    sqlx::query("INSERT INTO usage_records(workspace_id,user_id,input_tokens,output_tokens,estimated_usd,managed_model) VALUES($1::uuid,$2,90,10,0.012,'demo')").bind(&ws).bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO usage_records(workspace_id,user_id,input_tokens,recorded_at) VALUES($1::uuid,$2,1,now()-interval '8 days')").bind(&ws).bind(user).execute(&pool).await.unwrap();
+    assert!(codex_gateway::ratelimit::begin(&state, user).await.is_err());
+    let personal =
+        json!({"action":"set_quotas","daily_tokens":101,"monthly_tokens":null,"max_active":null});
+    assert_eq!(
+        call(&state, "PATCH", &account, &admin, Some(personal))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    codex_gateway::ratelimit::begin(&state, user)
+        .await
+        .unwrap()
+        .rollback()
+        .await
+        .unwrap();
+    let (_, users) = call(&state, "GET", "/api/v1/admin/users?q=member", &admin, None).await;
+    assert_eq!(users["plans"]["free"]["daily_tokens"], 100);
+    assert_eq!(users["users"][0]["plan_id"], "free");
+    assert_eq!(
+        call(
+            &state,
+            "PATCH",
+            &assign,
+            &admin,
+            Some(json!({"plan_id":null}))
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, audit) = call(&state, "GET", "/api/v1/admin/audit", &admin, None).await;
+    assert_eq!(audit[0]["details"]["old_plan"], "free");
+    assert_eq!(audit[2]["details"]["current"]["daily_tokens"], 100);
+    let (status, data) = call(&state, "GET", dashboard, &admin, None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["trend"].as_array().unwrap().len(), 7);
+    assert_eq!(data["trend"][0]["input"], 0);
+    assert_eq!(data["trend"][6]["signups"], 2);
+    assert_eq!(data["trend"][6]["input"], 90);
+    assert_eq!(data["active"], 1);
+    assert_eq!(data["models"][0]["cost"], 0.012);
+    assert_eq!(
+        call(
+            &state,
+            "GET",
+            "/api/v1/admin/dashboard?days=999",
+            &admin,
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+}

@@ -274,3 +274,87 @@
 .ba-models .ba-row + .ba-row {
   margin-top: 8px;
 }
+.ba-admin .ba-period {
+  margin: 18px 0;
+}
+.ba-period strong {
+  margin-left: auto;
+}
+.ba-admin .ba-period button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--surface);
+}
+.ba-admin .ba-chart,
+.ba-plans form {
+  padding: 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  margin: 18px 0 26px;
+}
+.ba-chart .ba-period {
+  margin-top: 0;
+}
+.ba-bars {
+  height: 155px;
+  display: flex;
+  background: repeating-linear-gradient(
+    to top,
+    var(--border) 0 1px,
+    transparent 1px 25%
+  );
+}
+.ba-admin .ba-bars button {
+  min-width: 0;
+  padding: 0;
+  flex: 1;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+}
+.ba-bars span {
+  width: 78%;
+  max-width: 50px;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: var(--accent);
+  opacity: 0.55;
+}
+.ba-bars button[aria-pressed="true"] span {
+  opacity: 1;
+}
+.ba-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.ba-plans {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  gap: 16px;
+}
+.ba-plans label,
+.ba-plans input {
+  display: block;
+  width: 100%;
+  margin: 8px 0 18px;
+}
+.ba-plans .ba-row {
+  margin-bottom: 24px;
+}
+.ba-admin dialog select {
+  padding: 9px;
+  background: var(--surface);
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  flex: 1;
+}
+.ba-admin dialog {
+  max-height: 90dvh;
+  overflow-y: auto;
+}
