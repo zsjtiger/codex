@@ -5,14 +5,17 @@ import { useI18n } from "../i18n";
 import { SparkIcon } from "./icons";
 import "./admin.css";
 
-type Account = User & {
-  username: string | null;
-  disabled: boolean;
-  turns_per_minute: number | null;
-  sessions: number;
-  input: number;
-  output: number;
-};
+const fields = ["daily_tokens", "monthly_tokens", "max_active"] as const;
+type Quotas = Record<(typeof fields)[number], number | null>;
+type Account = User &
+  Quotas & {
+    username: string | null;
+    disabled: boolean;
+    turns_per_minute: number | null;
+    sessions: number;
+    input: number;
+    output: number;
+  };
 type Report = {
   total: number;
   disabled: number;
@@ -22,14 +25,20 @@ type Report = {
   matched: number;
   users: Account[];
 };
-type Action = "disable" | "enable" | "revoke" | "set_limit" | "reset_limit";
+type Action =
+  "disable" | "enable" | "revoke" | "set_limit" | "reset_limit" | "set_quotas";
 type Entry = {
   id: number;
   actor: string;
   target: string;
   time: string;
   action: Action;
-  details: { before: number | null; after: number | null };
+  details: {
+    previous?: Quotas;
+    current?: Quotas;
+    before: number | null;
+    after: number | null;
+  };
 };
 
 export function AdminConsole({
@@ -41,10 +50,16 @@ export function AdminConsole({
 }) {
   const { locale } = useI18n();
   const tr = (zh: string, en: string) => (locale === "zh" ? zh : en);
+  const quotaLabels = {
+    daily_tokens: tr("每日 Token", "Daily tokens"),
+    monthly_tokens: tr("每月 Token", "Monthly tokens"),
+    max_active: tr("并发任务（含排队）", "Active jobs (including queued)"),
+  };
   const labels: Record<Action, string> = {
     disable: tr("禁用账号", "Disable account"),
     enable: tr("恢复账号", "Enable account"),
     revoke: tr("撤销所有会话", "Revoke sessions"),
+    set_quotas: tr("更新配额", "Update quotas"),
     set_limit: tr("设置限额", "Set limit"),
     reset_limit: tr("恢复默认", "Reset limit"),
   };
@@ -99,7 +114,7 @@ export function AdminConsole({
     if (target) dialog.current?.showModal();
   }, [target]);
 
-  async function change(action: Action) {
+  async function change(action: Action, quotas?: Quotas) {
     if (!target || saving) return;
     if (
       (action === "disable" || action === "revoke") &&
@@ -114,7 +129,9 @@ export function AdminConsole({
       await api(
         "PATCH",
         `/admin/users/${target.id}`,
-        action === "set_limit" ? { action, limit: Number(limit) } : { action },
+        action === "set_limit"
+          ? { action, limit: Number(limit) }
+          : { action, ...quotas },
       );
       setNotice(`${target.email} · ${labels[action]} ✓`);
       dialog.current?.close();
@@ -250,6 +267,14 @@ export function AdminConsole({
                           <td>{row.target}</td>
                           <td>
                             {labels[row.action]}{" "}
+                            {row.action === "set_quotas" &&
+                              fields.map((k) => (
+                                <div key={k}>
+                                  {quotaLabels[k]}{" "}
+                                  {row.details.previous?.[k] ?? "∞"} →{" "}
+                                  {row.details.current?.[k] ?? "∞"}
+                                </div>
+                              ))}
                             {row.action.endsWith("limit") && (
                               <span>
                                 {row.details.before ?? fallback} →{" "}
@@ -421,6 +446,45 @@ export function AdminConsole({
                         {labels.reset_limit}
                       </button>
                     </div>
+                  </form>
+                  <form
+                    key={target.id}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const form = new FormData(e.currentTarget);
+                      const read = (key: keyof Quotas) =>
+                        form.get(key) === "" ? null : Number(form.get(key));
+                      void change("set_quotas", {
+                        daily_tokens: read("daily_tokens"),
+                        monthly_tokens: read("monthly_tokens"),
+                        max_active: read("max_active"),
+                      });
+                    }}
+                  >
+                    {fields.map((k) => (
+                      <label className="ba-quota" key={k}>
+                        {quotaLabels[k]}
+                        <input
+                          name={k}
+                          type="number"
+                          min={0}
+                          max={
+                            k === "max_active" ? 10000 : Number.MAX_SAFE_INTEGER
+                          }
+                          defaultValue={target[k] ?? ""}
+                          placeholder={tr("不限", "Unlimited")}
+                        />
+                      </label>
+                    ))}
+                    <p>
+                      {tr(
+                        "留空不限，0 暂停新任务。按 UTC 自然日和自然月统计已入账用量，已运行任务可能超额。",
+                        "Blank means unlimited. Zero blocks new jobs. Settled usage resets by UTC day and month. Running jobs can exceed quotas.",
+                      )}
+                    </p>
+                    <button className="ba-solid" disabled={saving}>
+                      {labels.set_quotas}
+                    </button>
                   </form>
                   <footer>
                     <button

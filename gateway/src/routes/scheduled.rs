@@ -383,7 +383,7 @@ async fn run_now(
         project_id: task.project_id,
         created_by: Some(user.id),
     };
-    let mut tx = state.pool.begin().await?;
+    let mut tx = crate::ratelimit::begin(&state, user.id).await?;
     let thread_id = schedule::start_run(&mut tx, task.workspace_id, &due).await?;
     tx.commit().await?;
     dispatch::spawn_drain(state.clone(), thread_id);

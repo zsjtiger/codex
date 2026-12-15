@@ -2,16 +2,58 @@
 use crate::{error::ApiError, state::AppState};
 use uuid::Uuid;
 
-pub async fn allow(state: &AppState, user: Uuid) -> Result<bool, ApiError> {
+use sqlx::{Postgres, Transaction};
+
+/// Hold the account lock until the new turn is visible to other gateways.
+pub async fn begin(
+    state: &AppState,
+    user: Uuid,
+) -> Result<Transaction<'static, Postgres>, ApiError> {
     let mut tx = state.pool.begin().await?;
-    // Serialize admissions and policy changes for this account, even on the first hit.
-    let limit: Option<i32> = sqlx::query_scalar(
-        "SELECT turns_per_minute FROM users WHERE id = $1 AND NOT disabled FOR UPDATE",
+    if !admit(state, &mut tx, user).await? {
+        return Err(ApiError::TooManyRequests);
+    }
+    Ok(tx)
+}
+
+pub async fn admit(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let policy: Option<(Option<i32>, Option<i32>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT turns_per_minute, max_active, daily_tokens, monthly_tokens FROM users
+         WHERE id=$1 AND NOT disabled FOR UPDATE",
     )
     .bind(user)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::Forbidden)?;
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((limit, active, daily, monthly)) = policy else {
+        return Ok(false);
+    };
+    // Use a fresh READ COMMITTED snapshot after waiting for the account lock.
+    if let Some(max) = active {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM turns WHERE created_by=$1 AND status IN ('queued','running')",
+        )
+        .bind(user)
+        .fetch_one(&mut **tx)
+        .await?;
+        if count >= i64::from(max) {
+            return Ok(false);
+        }
+    }
+    if daily.is_some() || monthly.is_some() {
+        let exhausted: bool = sqlx::query_scalar(
+            "SELECT coalesce(sum(input_tokens + output_tokens) FILTER
+             (WHERE recorded_at >= date_trunc('day', statement_timestamp(), 'UTC')),0) >= $2::bigint
+             OR coalesce(sum(input_tokens + output_tokens),0) >= $3::bigint
+             FROM usage_records WHERE user_id=$1 AND recorded_at >= date_trunc('month', statement_timestamp(), 'UTC')"
+        ).bind(user).bind(daily.unwrap_or(i64::MAX)).bind(monthly.unwrap_or(i64::MAX)).fetch_one(&mut **tx).await?;
+        if exhausted {
+            return Ok(false);
+        }
+    }
     let limit = limit.map_or(state.turns_per_minute, |n| n as usize);
     let result = sqlx::query(
         "WITH recent AS (
@@ -25,8 +67,8 @@ pub async fn allow(state: &AppState, user: Uuid) -> Result<bool, ApiError> {
     )
     .bind(user)
     .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
+
     Ok(result.rows_affected() == 1)
 }

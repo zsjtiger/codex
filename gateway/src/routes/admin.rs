@@ -62,7 +62,7 @@ async fn users(
     }
     let data:Value=sqlx::query_scalar(
         "WITH matches AS (
-            SELECT id, username, display_name, email, platform_admin, disabled, turns_per_minute, created_at
+            SELECT id, username, display_name, email, platform_admin, disabled, turns_per_minute, daily_tokens, monthly_tokens, max_active, created_at
             FROM users WHERE $1='' OR strpos(lower(concat_ws(' ',username,email,display_name)),lower($1))>0
          ), page AS (SELECT * FROM matches ORDER BY created_at DESC,id LIMIT 20 OFFSET $2),
          usage AS (
@@ -92,8 +92,18 @@ enum Change {
     Disable,
     Enable,
     Revoke,
-    SetLimit { limit: i32 },
+    SetLimit {
+        limit: i32,
+    },
     ResetLimit,
+    SetQuotas {
+        #[serde(deserialize_with = "Option::deserialize")]
+        daily_tokens: Option<i64>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        monthly_tokens: Option<i64>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        max_active: Option<i32>,
+    },
 }
 
 async fn change(
@@ -113,7 +123,38 @@ async fn change(
     if admin || actor == target {
         return Err(ApiError::Forbidden);
     }
+    let mut quota_details = None;
     let (action, new_disabled, new_limit) = match change {
+        Change::SetQuotas {
+            daily_tokens,
+            monthly_tokens,
+            max_active,
+        } => {
+            if [daily_tokens, monthly_tokens]
+                .into_iter()
+                .flatten()
+                .any(|n| !(0..=9_007_199_254_740_991).contains(&n))
+                || max_active.is_some_and(|n| !(0..=10000).contains(&n))
+            {
+                return Err(ApiError::BadRequest("Quota out of range".into()));
+            }
+            let before: Value = sqlx::query_scalar(
+                "SELECT jsonb_build_object('daily_tokens',daily_tokens,'monthly_tokens',monthly_tokens,'max_active',max_active) FROM users WHERE id=$1"
+            ).bind(target).fetch_one(&mut *tx).await?;
+            sqlx::query(
+                "UPDATE users SET daily_tokens=$2,monthly_tokens=$3,max_active=$4 WHERE id=$1",
+            )
+            .bind(target)
+            .bind(daily_tokens)
+            .bind(monthly_tokens)
+            .bind(max_active)
+            .execute(&mut *tx)
+            .await?;
+            quota_details = Some(json!({"previous":before,"current":{
+                "daily_tokens":daily_tokens,"monthly_tokens":monthly_tokens,"max_active":max_active
+            }}));
+            ("set_quotas", disabled, old_limit)
+        }
         Change::Disable => ("disable", true, old_limit),
         Change::Enable => ("enable", false, old_limit),
         Change::Revoke => ("revoke", disabled, old_limit),
@@ -139,7 +180,7 @@ async fn change(
     }
     sqlx::query("INSERT INTO platform_audit(actor_id,target_id,action,details) VALUES($1,$2,$3,$4)")
         .bind(actor).bind(target).bind(action)
-        .bind(json!({"before":old_limit,"after":new_limit,"was_disabled":disabled,"disabled":new_disabled}))
+        .bind(quota_details.unwrap_or_else(|| json!({"before":old_limit,"after":new_limit,"was_disabled":disabled,"disabled":new_disabled})))
         .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

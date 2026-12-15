@@ -144,7 +144,7 @@ pub struct DueTask {
 /// Starts every due task. Rows are locked with SKIP LOCKED so two gateways never start the same run.
 pub async fn run_due(state: &AppState) -> Result<usize, sqlx::Error> {
     let mut tx = state.pool.begin().await?;
-    let due: Vec<DueTask> = sqlx::query_as(
+    let mut due: Vec<DueTask> = sqlx::query_as(
         "SELECT id, workspace_id, name, prompt, frequency, time_of_day, weekday, environment_id, project_id, created_by
          FROM scheduled_tasks
          WHERE enabled AND next_run_at <= now()
@@ -157,6 +157,8 @@ pub async fn run_due(state: &AppState) -> Result<usize, sqlx::Error> {
     .await?;
 
     let mut started = Vec::with_capacity(due.len());
+    // Lock accounts in consistent order across scheduler instances.
+    due.sort_by_key(|task| task.created_by);
     for task in &due {
         let frequency =
             Frequency::parse(&task.frequency).expect("database enforces frequency values");
@@ -170,6 +172,10 @@ pub async fn run_due(state: &AppState) -> Result<usize, sqlx::Error> {
         .bind(next)
         .execute(&mut *tx)
         .await?;
+        let Some(owner) = task.created_by else { continue; };
+        if !crate::ratelimit::admit(state, &mut tx, owner).await? {
+            continue;
+        }
         started.push(start_run(&mut tx, task.workspace_id, task).await?);
     }
     tx.commit().await?;

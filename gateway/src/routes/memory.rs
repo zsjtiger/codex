@@ -373,6 +373,7 @@ async fn start_from_chat(
         worth remembering, output nothing.";
     let input = format!("{instructions}\n\nChat title: {title}\n\nConversation:\n{transcript}");
 
+    let mut tx = crate::ratelimit::begin(&state, user.id).await?;
     let helper: Uuid = sqlx::query_scalar(
         "INSERT INTO threads (workspace_id, environment_id, created_by, title, archived_at)
          VALUES ($1, $2, $3, 'Memory from chat', now()) RETURNING id",
@@ -380,14 +381,15 @@ async fn start_from_chat(
     .bind(workspace_id)
     .bind(environment_id)
     .bind(user.id)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
     sqlx::query("INSERT INTO turns (thread_id, seq, input, created_by) VALUES ($1, 1, $2, $3)")
         .bind(helper)
         .bind(&input)
         .bind(user.id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     crate::runtime::dispatch::spawn_drain(state.clone(), helper);
     Ok((StatusCode::ACCEPTED, Json(FromChatStarted { helper })))
 }

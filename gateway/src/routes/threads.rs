@@ -331,10 +331,7 @@ async fn summarize(
         "请把下面的回答整理成一份结构清楚的文档：Markdown 格式，第一行是一级标题，只输出文档本身。\n\n---\n\n{source}"
     );
 
-    if !crate::ratelimit::allow(&state, user.id).await? {
-        return Err(ApiError::TooManyRequests);
-    }
-    let mut tx = state.pool.begin().await?;
+    let mut tx = crate::ratelimit::begin(&state, user.id).await?;
     let archived_at: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT archived_at FROM threads WHERE id = $1 FOR UPDATE")
             .bind(id)
@@ -741,11 +738,7 @@ async fn create_turn(
             ));
         }
     }
-    if !crate::ratelimit::allow(&state, user.id).await? {
-        return Err(ApiError::TooManyRequests);
-    }
-
-    let mut tx = state.pool.begin().await?;
+    let mut tx = crate::ratelimit::begin(&state, user.id).await?;
     // Lock the thread so concurrent turns get distinct sequence numbers.
     let archived_at: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT archived_at FROM threads WHERE id = $1 FOR UPDATE")
@@ -874,10 +867,7 @@ async fn enqueue_special(
     target: Option<String>,
     status: &str,
 ) -> Result<(StatusCode, Json<TurnView>), ApiError> {
-    if !crate::ratelimit::allow(state, user_id).await? {
-        return Err(ApiError::TooManyRequests);
-    }
-    let mut tx = state.pool.begin().await?;
+    let mut tx = crate::ratelimit::begin(state, user_id).await?;
     let archived_at: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT archived_at FROM threads WHERE id = $1 FOR UPDATE")
             .bind(thread_id)

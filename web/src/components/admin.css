@@ -222,3 +222,14 @@
     display: none;
   }
 }
+.ba-admin dialog .ba-quota {
+  display: grid;
+  grid-template-columns: 1fr 45%;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ba-admin dialog .ba-quota input {
+  margin: 0;
+  min-width: 0;
+}

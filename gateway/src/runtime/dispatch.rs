@@ -446,6 +446,21 @@ async fn run_turn(state: &AppState, turn_id: Uuid) -> Result<(), DispatchError> 
         }
     }
 
+    // Settle usage before releasing the active slot.
+    let (input_tokens, output_tokens) = outcome.usage;
+    if input_tokens > 0 || output_tokens > 0 {
+        record_usage(
+            &state.pool,
+            turn.workspace_id,
+            turn.created_by,
+            Some(turn.thread_id),
+            Some(turn_id),
+            input_tokens,
+            output_tokens,
+        )
+        .await?;
+    }
+
     sqlx::query("UPDATE turns SET status = $2, error = $3, completed_at = now() WHERE id = $1")
         .bind(turn_id)
         .bind(&outcome.status)
@@ -469,19 +484,6 @@ async fn run_turn(state: &AppState, turn_id: Uuid) -> Result<(), DispatchError> 
         outputs::collect(state, turn.workspace_id, turn.thread_id, turn_id, dir).await?;
     }
 
-    let (input_tokens, output_tokens) = outcome.usage;
-    if input_tokens > 0 || output_tokens > 0 {
-        record_usage(
-            &state.pool,
-            turn.workspace_id,
-            turn.created_by,
-            Some(turn.thread_id),
-            Some(turn_id),
-            input_tokens,
-            output_tokens,
-        )
-        .await?;
-    }
     Ok(())
 }
 
