@@ -20,8 +20,12 @@ class DirectConnection(connect):
         return exc
 
 
-def docker_command(args):
+def docker_command(args, scope=None):
     name = f"baize-{args.pool}-{args.name}"
+    volume = name
+    if scope is not None:
+        owner, thread = scope
+        volume = f"baize-private-{args.pool}-{owner}-{thread}"
     cmd = [
         "docker", "run", "--rm", "-i", "--name", name, "--pull=never",
         "--user", "1000:1000", "--read-only", "--cap-drop=ALL",
@@ -29,7 +33,7 @@ def docker_command(args):
         "--memory", args.memory, "--cpus", str(args.cpus),
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
         "--network", args.network,
-        "--mount", f"type=volume,source={name},target=/work",
+        "--mount", f"type=volume,source={volume},target=/work",
         "--mount", f"type=bind,source={args.codex},target=/usr/local/bin/codex,readonly",
     ]
     if args.config:
@@ -38,8 +42,14 @@ def docker_command(args):
 
 
 async def bridge(ws, args):
+    scope = None
+    if not args.legacy:
+        assignment = json.loads(await ws.recv())
+        if not isinstance(assignment, dict) or set(assignment) != {"owner", "thread"}:
+            raise ValueError("Expected sandbox assignment")
+        scope = (UUID(assignment["owner"]), UUID(assignment["thread"]))
     proc = await asyncio.create_subprocess_exec(
-        *docker_command(args), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        *docker_command(args, scope), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         limit=32 * 1024 * 1024,
     )
 
@@ -76,14 +86,19 @@ async def bridge(ws, args):
 async def run(args, token):
     uri = f"{args.gateway.rstrip('/')}/api/v1/workers/execute/{args.pool}/{args.name}"
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+    headers = {"Authorization": "Bearer " + token}
+    if not args.legacy:
+        headers["X-Baize-Sandbox"] = "turn-v1"
     while True:
         try:
             async with DirectConnection(
-                uri, additional_headers={"Authorization": "Bearer " + token},
+                uri, additional_headers=headers,
                 proxy=None, ping_interval=10, ping_timeout=15, max_size=32 * 1024 * 1024,
             ) as ws:
                 await bridge(ws, args)
         except InvalidStatus as exc:
+            if exc.response.status_code == 400:
+                sys.exit("Check sandbox mode: use --legacy only for shared pools")
             if exc.response.status_code in (401, 403):
                 sys.exit("Execution credential rejected")
             print("Upgrade failed", exc.response.status_code, file=sys.stderr)
@@ -94,6 +109,7 @@ async def run(args, token):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--legacy", action="store_true", help="Use only with older shared pools")
     parser.add_argument("--gateway", required=True)
     parser.add_argument("--pool", type=UUID, required=True)
     parser.add_argument("--name", required=True)

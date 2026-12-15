@@ -731,7 +731,15 @@ async fn pool_requires_dedicated_credentials_and_never_falls_back(pool: PgPool) 
         call(&state, "GET", &path, &member, None).await.1[0]["status"],
         "queued"
     );
-    let (mut socket, _) = connect_async(request(token)).await.unwrap();
+    assert!(connect_async(request(token)).await.is_err());
+    let mut isolated = request(token);
+    isolated.headers_mut().insert("x-baize-sandbox", "turn-v1".parse().unwrap());
+    let (mut socket, _) = connect_async(isolated.clone()).await.unwrap();
+    let frame = socket.next().await.unwrap().unwrap();
+    let assignment: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+    assert_eq!(assignment["thread"], thread["id"]);
+    assert!(job["created_by"].is_string());
+    assert_eq!(assignment["owner"], job["created_by"]);
     let mut started = false;
     for _ in 0..8 {
         let msg = tokio::time::timeout(std::time::Duration::from_secs(4), socket.next())
@@ -766,6 +774,7 @@ async fn pool_requires_dedicated_credentials_and_never_falls_back(pool: PgPool) 
     assert_eq!(failed["id"], job["id"]);
     let (_, jobs) = call(&state, "GET", "/api/v1/admin/jobs", &admin, None).await;
     assert_eq!(jobs[0]["executor"], "node-1");
+    assert!(jobs[0]["elapsed_ms"].is_number());
     let (_, audit) = call(&state, "GET", "/api/v1/admin/audit", &admin, None).await;
     assert!(!audit.to_string().contains(token));
     let rotate = format!("{list}/{pool_id}");
@@ -781,5 +790,5 @@ async fn pool_requires_dedicated_credentials_and_never_falls_back(pool: PgPool) 
         .0,
         StatusCode::OK
     );
-    assert!(connect_async(request(token)).await.is_err());
+    assert!(connect_async(isolated).await.is_err());
 }

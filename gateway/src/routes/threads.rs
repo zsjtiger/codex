@@ -699,6 +699,12 @@ async fn create_turn(
 ) -> Result<(StatusCode, Json<TurnView>), ApiError> {
     let access = thread_access(&state.pool, id).await?;
     require_role(&state.pool, access.workspace_id, user.id, Role::Member).await?;
+    if access.created_by != Some(user.id) && sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM threads th JOIN environments e ON e.id=th.environment_id
+         WHERE th.id=$1 AND e.private_sandboxes)",
+    ).bind(id).fetch_one(&state.pool).await? {
+        return Err(ApiError::Forbidden);
+    }
     validate::length("input", &req.input, 1, 100_000)?;
     let attachment_ids = req.attachment_ids.clone().unwrap_or_default();
     if attachment_ids.len() > 20 {

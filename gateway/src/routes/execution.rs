@@ -43,6 +43,8 @@ async fn jobs(
     }
     let rows=sqlx::query_scalar(
  "SELECT jsonb_build_object('id',t.id,'kind',t.kind,'model',t.model,'executor',t.executor_name,
+ 'elapsed_ms',CASE WHEN t.executor_name IS NOT NULL AND t.completed_at IS NOT NULL AND t.dispatch_started_at IS NOT NULL
+ THEN greatest(0,floor(extract(epoch FROM (t.completed_at-t.dispatch_started_at))*1000)) END,
    'status',CASE WHEN t.status='queued' AND t.dispatch_started_at IS NOT NULL THEN 'starting' ELSE t.status END,
    'created',t.created_at,'finished',t.completed_at,'workspace',w.name,'environment',e.name,'email',u.email)
  FROM turns t JOIN threads th ON th.id=t.thread_id JOIN workspaces w ON w.id=th.workspace_id
@@ -99,7 +101,7 @@ async fn runtimes(
     let connected = state.runtime.connected().await;
     let rows=sqlx::query_scalar(
  "SELECT jsonb_build_object('id',e.id,'name',e.name,'workspace',w.name,'remote',e.endpoint IS NOT NULL,
- 'pool',coalesce(e.endpoint='worker://pool',false),'authorized',e.executor_hash IS NOT NULL,
+ 'isolated',e.private_sandboxes,'pool',coalesce(e.endpoint='worker://pool',false),'authorized',e.executor_hash IS NOT NULL,
  'slots',coalesce($4::jsonb->(e.id::text),'[]'::jsonb),
  'connected',e.id=ANY($1) OR ($4::jsonb ? e.id::text),'paused',e.dispatch_paused,'read_only',e.turn_read_only,
  'running',jobs.running,'queued',jobs.queued,'monitor',m.environment_id IS NOT NULL,
@@ -147,8 +149,8 @@ async fn control(
             if req.action == "create_pool" {
                 let new_id = Uuid::new_v4();
                 name = format!("Pool-{}", &new_id.simple().to_string()[..10]);
-                sqlx::query("INSERT INTO environments (id,workspace_id,name,status,endpoint)
-                             SELECT $2,workspace_id,$3,'ready','worker://pool' FROM environments WHERE id=$1")
+                sqlx::query("INSERT INTO environments (id,workspace_id,name,status,endpoint,private_sandboxes)
+                             SELECT $2,workspace_id,$3,'ready','worker://pool',true FROM environments WHERE id=$1")
                     .bind(id).bind(new_id).bind(&name).execute(&mut *tx).await?;
                 id = new_id;
             }

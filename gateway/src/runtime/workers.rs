@@ -21,7 +21,7 @@ use uuid::Uuid;
 pub const POOL: &str = "worker://pool";
 type Key = (Uuid, String);
 struct Slot {
-    connection: Arc<RpcConnection>,
+    connection: Option<Arc<RpcConnection>>,
     job: Option<Uuid>,
 }
 #[derive(Default)]
@@ -52,7 +52,7 @@ impl Registry {
             .unwrap()
             .values()
             .find(|s| s.job == Some(id))
-            .map(|s| lease(s.connection.clone()))
+            .and_then(|s| s.connection.clone().map(lease))
     }
 }
 
@@ -77,20 +77,29 @@ pub async fn connect(
         .filter(|t| t.starts_with("exec_"))
         .ok_or(ApiError::Unauthorized)?;
     let hash = auth::hash_token(token);
-    let env: Uuid = sqlx::query_scalar(
-        "SELECT id FROM environments WHERE executor_hash=$1 AND id=$2 AND endpoint='worker://pool'",
+    let (env, private): (Uuid,bool) = sqlx::query_as(
+        "SELECT id, private_sandboxes FROM environments WHERE executor_hash=$1 AND id=$2 AND endpoint='worker://pool'",
     )
     .bind(&hash)
     .bind(pool)
     .fetch_optional(&state.pool)
     .await?
     .ok_or(ApiError::Unauthorized)?;
+    let isolated = headers
+        .get("x-baize-sandbox")
+        .is_some_and(|v| v == "turn-v1");
+    if isolated != private {
+        return Err(ApiError::BadRequest("sandbox mode mismatch".into()));
+    }
+    if private {
+        return Ok(ws.on_upgrade(move |socket| serve_private(state, (env, name), hash, socket)));
+    }
     Ok(ws.on_upgrade(move |socket| serve(state, (env, name), hash, socket)))
 }
 
 // The worker sends a ping every 10s. A silent or blocked transport expires.
 async fn bridge(
-    mut ws: WebSocket,
+    ws: &mut WebSocket,
     input: mpsc::Sender<String>,
     mut output: mpsc::Receiver<String>,
 ) {
@@ -124,13 +133,141 @@ async fn bridge(
     }
 }
 
-async fn serve(state: AppState, key: Key, hash: String, socket: WebSocket) {
+// An idle private slot has a control socket but no running container.
+async fn serve_private(state: AppState, key: Key, hash: String, mut socket: WebSocket) {
+    let registry = &state.runtime.workers;
+    {
+        let mut slots = registry.0.lock().unwrap();
+        if slots.contains_key(&key) {
+            return;
+        }
+        slots.insert(
+            key.clone(),
+            Slot {
+                connection: None,
+                job: None,
+            },
+        );
+    }
+    let mut last = tokio::time::Instant::now();
+    loop {
+        match claim(&state, &key, &hash).await {
+            Err(_) => break,
+            Ok(Some((id, read_only))) => {
+                registry.0.lock().unwrap().get_mut(&key).unwrap().job = Some(id);
+                let done = tokio::select! {
+                    _=authorized_until_revoked(&state,key.0,&hash)=>false,
+                    result=private_turn(&state,&key,id,read_only,socket)=>result,
+                };
+                if !done {
+                    if let Err(e) = dispatch::mark_failed(
+                        &state.pool,
+                        id,
+                        "isolated sandbox unavailable or owner mismatch; execution not replayed",
+                    )
+                    .await
+                    {
+                        tracing::error!(%id,%e,"failed to record sandbox failure");
+                    }
+                }
+                break;
+            }
+            Ok(None) => {}
+        }
+        tokio::select! {
+            _=tokio::time::sleep(Duration::from_millis(750))=>{},
+            msg=socket.recv()=>match msg {
+                Some(Ok(Message::Ping(p)))=>{
+                    last=tokio::time::Instant::now();
+                    if !matches!(tokio::time::timeout(Duration::from_secs(5),socket.send(Message::Pong(p))).await,Ok(Ok(()))){break;}
+                }
+                _=>break,
+            }
+        }
+        if last.elapsed() > Duration::from_secs(35) {
+            break;
+        }
+    }
+    registry.0.lock().unwrap().remove(&key);
+}
+
+async fn private_turn(
+    state: &AppState,
+    key: &Key,
+    id: Uuid,
+    read_only: bool,
+    mut socket: WebSocket,
+) -> bool {
+    let Ok((owner, thread)) = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT t.created_by,t.thread_id FROM turns t JOIN threads th ON th.id=t.thread_id
+         WHERE t.id=$1 AND t.created_by=th.created_by AND t.status='queued'",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await
+    else {
+        return false;
+    };
+    let frame = json!({"owner":owner,"thread":thread});
+    if !matches!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            socket.send(Message::Text(frame.to_string().into()))
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        return false;
+    }
     let (tx, rx) = mpsc::channel(256);
     let (input, frames) = mpsc::channel(4096);
     let stream = Box::pin(futures_util::stream::unfold(frames, |mut rx| async move {
         rx.recv().await.map(|v| (v, rx))
     }));
-    let io = bridge(socket, input, rx);
+    let done = {
+        let io = bridge(&mut socket, input, rx);
+        tokio::pin!(io);
+        let conn = tokio::select! {
+            _=&mut io=>return false,
+            result=tokio::time::timeout(Duration::from_secs(45),RpcConnection::from_frames(tx,stream))=>{
+                let Ok(Ok(conn))=result else{return false;};
+                conn
+            }
+        };
+        state
+            .runtime
+            .workers
+            .0
+            .lock()
+            .unwrap()
+            .get_mut(key)
+            .unwrap()
+            .connection = Some(conn.clone());
+        tokio::spawn(state.runtime.hub().clone().pump_scoped(
+            state.pool.clone(),
+            conn.clone(),
+            key.0,
+            true,
+        ));
+        tokio::select! {
+            _=&mut io=>false,
+            _=dispatch::run_worker_turn(state,id,read_only,lease(conn))=>true,
+        }
+    };
+    if done {
+        let _ =
+            tokio::time::timeout(Duration::from_secs(2), socket.send(Message::Close(None))).await;
+    }
+    done
+}
+
+async fn serve(state: AppState, key: Key, hash: String, mut socket: WebSocket) {
+    let (tx, rx) = mpsc::channel(256);
+    let (input, frames) = mpsc::channel(4096);
+    let stream = Box::pin(futures_util::stream::unfold(frames, |mut rx| async move {
+        rx.recv().await.map(|v| (v, rx))
+    }));
+    let io = bridge(&mut socket, input, rx);
     tokio::pin!(io);
     let conn = tokio::select! {
         _ = &mut io => return,
@@ -148,7 +285,7 @@ async fn serve(state: AppState, key: Key, hash: String, socket: WebSocket) {
         slots.insert(
             key.clone(),
             Slot {
-                connection: conn.clone(),
+                connection: Some(conn.clone()),
                 job: None,
             },
         );

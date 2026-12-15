@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import { useI18n } from "../i18n";
 
 type Job = {
+  elapsed_ms: number | null;
   executor: string | null;
   id: string;
   kind: string;
@@ -15,6 +16,7 @@ type Job = {
   workspace: string;
 };
 type Runtime = {
+  isolated: boolean;
   pool: boolean;
   authorized: boolean;
   slots: { name: string; job: string | null }[];
@@ -39,7 +41,7 @@ type Runtime = {
 };
 export function executionLabel(action: string, zh: boolean) {
   const names: Record<string, [string, string]> = {
-    create_pool: ["新建执行池", "Create pool"],
+    create_pool: ["新建隔离执行池", "Create isolated pool"],
     rotate_pool: ["签发执行令牌", "Issue execution token"],
     revoke_pool: ["撤销执行令牌", "Revoke execution token"],
     pause: ["暂停调度", "Pause"],
@@ -124,8 +126,8 @@ export function AdminExecution({
     const hint =
       action === "create_pool"
         ? tr(
-            "在同一工作区创建独立的聊天环境。只向受信任的执行节点提供令牌。",
-            "Create an independent chat environment in this workspace. Only share credentials with trusted workers.",
+            "每个任务使用新容器，工作卷按用户和会话隔离。只向受信任的执行节点提供令牌。",
+            "Each task uses a fresh container with storage scoped to its user and chat. Only share credentials with trusted workers.",
           )
         : action === "rotate_pool" || action === "revoke_pool"
           ? tr(
@@ -320,6 +322,9 @@ export function AdminExecution({
                           {time(r.created)}
                           <small className="ba-email">
                             {r.finished ? time(r.finished) : "—"}
+                            {r.elapsed_ms != null && (
+                              <> · {tr("执行耗时", "Elapsed")} {(r.elapsed_ms / 1000).toFixed(2)} s</>
+                            )}
                           </small>
                         </td>
                         <td>
@@ -409,7 +414,8 @@ export function AdminExecution({
                         {r.pool ? (
                           <>
                             <span>
-                              {r.slots.length} {tr("节点在线", "online")}
+                              {r.isolated ? tr("按会话隔离", "Isolated chats") : tr("共享工作卷", "Shared volume")}
+                              {" · "}{r.slots.length} {tr("节点在线", "online")}
                             </span>
                             {r.slots.map((s) => (
                               <small key={s.name} className="ba-email">
