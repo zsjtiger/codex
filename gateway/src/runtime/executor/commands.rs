@@ -84,6 +84,16 @@ pub async fn steer(state: &AppState, thread_id: Uuid, text: &str) -> Result<Stri
 
 /// Asks app-server to interrupt a running turn.
 pub async fn interrupt(state: &AppState, turn_id: Uuid) -> Result<(), String> {
+    use crate::runtime::relay::{self, Command};
+    let owner:Uuid=sqlx::query_scalar("SELECT gateway_id FROM turns WHERE id=$1 AND status='running' AND lease_until>clock_timestamp()")
+        .bind(turn_id).fetch_one(&state.pool).await.map_err(|_|"no active execution owner".to_string())?;
+    if owner != state.gateway_id {
+        return relay::request(state, owner, Command::Interrupt { turn: turn_id }).await;
+    }
+    interrupt_local(state, turn_id).await
+}
+
+pub(crate) async fn interrupt_local(state: &AppState, turn_id: Uuid) -> Result<(), String> {
     let (codex_thread_id, codex_turn_id, environment_id, endpoint): (
         Option<String>,
         Option<String>,
@@ -94,9 +104,9 @@ pub async fn interrupt(state: &AppState, turn_id: Uuid) -> Result<(), String> {
              FROM turns t
              JOIN threads th ON th.id = t.thread_id
              LEFT JOIN environments e ON e.id = th.environment_id
-             WHERE t.id = $1 AND t.status = 'running'",
+             WHERE t.id = $1 AND t.status = 'running' AND t.gateway_id=$2 AND t.lease_until>clock_timestamp()",
     )
-    .bind(turn_id)
+    .bind(turn_id).bind(state.gateway_id)
     .fetch_one(&state.pool)
     .await
     .map_err(|err| err.to_string())?;

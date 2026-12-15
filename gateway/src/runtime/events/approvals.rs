@@ -20,7 +20,9 @@ impl Hub {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let thread_id = match self.gateway_thread(pool, codex_thread_id).await {
-            Some(thread_id) if self.has_subscribers(thread_id) => thread_id,
+            Some(thread_id) if self.has_subscribers(thread_id) || (self.publisher.get().is_some() &&
+                sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM gateway_watches WHERE topic=$1 AND NOT workspace AND expires_at>now())")
+                    .bind(thread_id).fetch_one(pool).await.unwrap_or(false)) => thread_id,
             found => {
                 // Nobody is watching this chat (for example a scheduled run), so the request is declined
                 // at once. The decline is recorded so the task's history can say what was skipped.
@@ -33,6 +35,23 @@ impl Hub {
         };
 
         let request_id = Uuid::new_v4();
+        if let Some(bus) = self.publisher.get() {
+            if let Err(error) = sqlx::query(
+                "INSERT INTO gateway_approvals(request_id,gateway,thread_id,expires_at)
+                VALUES($1,$2,$3,now()+make_interval(secs=>$4))",
+            )
+            .bind(request_id)
+            .bind(bus.gateway)
+            .bind(thread_id)
+            .bind(APPROVAL_TIMEOUT.as_secs_f64())
+            .execute(pool)
+            .await
+            {
+                tracing::warn!(%error,"could not register approval");
+                decline(connection, &request.id, &request.method).await;
+                return;
+            }
+        }
         self.pending.lock().expect("pending lock poisoned").insert(
             request_id,
             Pending {
@@ -85,8 +104,11 @@ impl Hub {
                 Some(_) => map.remove(&request_id).expect("checked above"),
             }
         };
-        let _ = pending.connection.respond(pending.id, result).await;
-        Ok(())
+        pending
+            .connection
+            .respond(pending.id, result)
+            .await
+            .map_err(|_| ResolveError::Unknown)
     }
 }
 /// Writes an audit entry for an approval that was declined because no one was watching the chat.

@@ -22,6 +22,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_turn_limit(config.turns_per_minute)
         .with_object_store(storage)
         .with_code(config.code.clone());
+    let _relay = crate::runtime::relay::start(&state).await?;
     crate::models::start(state.clone()).await?;
     state.runtime.spawn_reaper();
     crate::runtime::scheduler::spawn_scheduler(state.clone());

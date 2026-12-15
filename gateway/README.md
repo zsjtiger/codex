@@ -170,9 +170,10 @@ Limits: a turn times out after 30 minutes. A lagging event stream fails the turn
 
 ## Browser WebSocket
 
-Connect to `/ws?token=<session token>`. Browsers cannot set headers on WebSocket
-upgrades, so the token is in the query string. It can therefore appear in proxy
-and access logs; short-lived tickets would be safer.
+Request a single-use ticket with an authenticated `POST /api/v1/ws-tickets`.
+Connect to `/ws?ticket=<ticket>` within 60 seconds. Any Gateway sharing the
+primary database can redeem the ticket once. Redact query strings in access logs.
+Request a fresh ticket when reconnecting.
 
 Client messages:
 
@@ -217,6 +218,7 @@ src/
     ├── mod.rs       connection leases, launch, idle reaping and thread locks
     ├── executor/    queue, context, commands, completion and side effects
     ├── events/      browser event routing, approvals and persistence
+    ├── relay/       cross-Gateway frames and acknowledged control requests
     ├── workers/     worker sessions and private sandbox connections
     ├── sandbox.rs   direct and pooled executor selection
     ├── scheduler.rs scheduled tasks
@@ -234,6 +236,7 @@ tests/usage.rs      per-user and workspace usage reports
 tests/storage.rs    S3 storage against a mock endpoint
 tests/runtime.rs    turn dispatch against a mock app-server
 tests/realtime.rs   WebSocket, approvals, ordering, recovery, local launch
+tests/relay.rs      two-Gateway ticket, frame, approval and interrupt tests
 tests/common/       mock app-server and helpers
 ```
 
@@ -265,9 +268,21 @@ together. An expired operation may have produced external effects, so inspect it
 submitting a replacement.
 
 Worker slots are visible across Gateways. A slot expires after 60 seconds without
-renewal. Browser events, approvals, interrupts and local app-server state still depend
-on the owning process. Keep those requests on that process. For deployment details
-see [execution pools](docs/execution-pools.md).
+renewal. Migration 0043 adds cross-Gateway WebSocket tickets, stream forwarding,
+approval responses and interrupts. The binary starts the relay before scheduling work.
+If embedding the router, call `runtime::relay::start(&state).await` once and keep
+its guard alive for the lifetime of the server.
+
+Use PostgreSQL session connections for LISTEN. Each Gateway reserves one connection.
+Notifications contain no message body. Short-lived unlogged tables carry frames
+and commands, so restrict database access to trusted operators. Live events can be
+lost during overload or a database restart. Reload the stored conversation after
+reconnecting. Approval and interrupt requests wait up to ten seconds for the
+owner's acknowledgement. Check the current state before retrying a timed-out request.
+
+Local checkout files, app-server processes and terminal sessions still belong to
+their original hosts. See [execution pools](docs/execution-pools.md) for storage
+and upgrade requirements.
 
 ## Cross-origin access (desktop app)
 

@@ -10,6 +10,7 @@ pub use executor as dispatch;
 pub mod workers;
 pub mod documents;
 pub mod events;
+pub mod relay;
 pub use events as hub;
 pub mod native_skills;
 pub mod outputs;
@@ -350,7 +351,7 @@ impl Runtime {
     }
 
     // Interrupt only the existing app-server. Never launch a replacement for a stop request.
-    async fn existing_lease(&self, id: Uuid, endpoint: Option<&str>) -> Option<Lease> {
+    pub(crate) async fn existing_lease(&self, id: Uuid, endpoint: Option<&str>) -> Option<Lease> {
         let entries = self.entries.lock().await;
         let entry = entries.get(&id)?;
         (entry.endpoint.as_deref() == endpoint && !entry.connection.is_closed())

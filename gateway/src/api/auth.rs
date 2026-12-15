@@ -70,9 +70,9 @@ pub struct WsTicket {
 async fn create_ws_ticket(
     State(state): State<AppState>,
     user: CurrentUser,
-) -> (StatusCode, Json<WsTicket>) {
-    let (ticket, expires_at) = state.tickets.issue(user);
-    (StatusCode::CREATED, Json(WsTicket { ticket, expires_at }))
+) -> Result<(StatusCode, Json<WsTicket>), ApiError> {
+    let (ticket, expires_at) = state.tickets.issue(user).await?;
+    Ok((StatusCode::CREATED, Json(WsTicket { ticket, expires_at })))
 }
 
 /// Signs in with a username and password. Without a username, development sign-in by email is

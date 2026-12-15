@@ -26,6 +26,12 @@ def docker_command(args, scope=None):
     if scope is not None:
         owner, thread = scope
         volume = f"baize-private-{args.pool}-{owner}-{thread}"
+    mount = f"type=volume,source={volume},target=/work"
+    if args.volume_driver:
+        # The driver is operator configuration. Assignment data only supplies UUIDs.
+        if scope is None or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}", args.volume_driver):
+            raise ValueError("Invalid private volume driver")
+        mount += f",volume-driver={args.volume_driver}"
     cmd = [
         "docker", "run", "--rm", "-i", "--name", name, "--pull=never",
         "--user", "1000:1000", "--read-only", "--cap-drop=ALL",
@@ -33,7 +39,7 @@ def docker_command(args, scope=None):
         "--memory", args.memory, "--cpus", str(args.cpus),
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
         "--network", args.network,
-        "--mount", f"type=volume,source={volume},target=/work",
+        "--mount", mount,
         "--mount", f"type=bind,source={args.codex},target=/usr/local/bin/codex,readonly",
     ]
     if args.config:
@@ -116,10 +122,15 @@ def main():
     parser.add_argument("--codex", required=True, type=Path)
     parser.add_argument("--image", default="baize-worker:local")
     parser.add_argument("--config", type=Path)
+    parser.add_argument("--volume-driver", help="Docker volume driver for private workspaces")
     parser.add_argument("--cpus", type=float, default=1)
     parser.add_argument("--memory", default="1g")
     parser.add_argument("--network", default="none")
     args = parser.parse_args()
+    if args.volume_driver is not None and (args.legacy or not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}", args.volume_driver
+    )):
+        parser.error("Use a valid volume driver with private pools only")
     url = urlsplit(args.gateway)
     local = url.hostname in ("127.0.0.1", "localhost", "::1")
     if not url.hostname or url.username or url.query or url.fragment or (

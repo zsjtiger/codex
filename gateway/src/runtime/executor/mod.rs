@@ -62,6 +62,7 @@ impl From<sqlx::Error> for DispatchError {
 }
 
 mod commands;
+pub(crate) use commands::interrupt_local;
 mod completion;
 mod context;
 mod queue;

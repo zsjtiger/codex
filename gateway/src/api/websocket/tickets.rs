@@ -1,46 +1,46 @@
-//! Short-lived, single-use tickets for opening the browser WebSocket.
-//!
-//! Browsers cannot send an `Authorization` header on a WebSocket upgrade, and a
-//! session token in a URL would end up in logs. A session instead asks for a ticket
-//! over HTTP and presents it once, within `TICKET_TTL`.
-
-use std::{
-    collections::HashMap,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
-
-use chrono::{DateTime, TimeDelta, Utc};
+//! One-time tickets can be issued and redeemed on different Gateways.
+use crate::auth::{self, CurrentUser};
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use std::time::Duration;
 use uuid::Uuid;
-
-use crate::auth::CurrentUser;
 
 pub const TICKET_TTL: Duration = Duration::from_secs(60);
 
-#[derive(Default)]
-pub struct Tickets {
-    issued: Mutex<HashMap<String, (CurrentUser, Instant)>>,
-}
+pub struct Tickets(pub PgPool);
 
 impl Tickets {
-    /// Issues a ticket for `user`. Returns the ticket and its expiry time.
-    pub fn issue(&self, user: CurrentUser) -> (String, DateTime<Utc>) {
+    pub async fn issue(&self, user: CurrentUser) -> Result<(String, DateTime<Utc>), sqlx::Error> {
         let ticket = format!("wst_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let now = Instant::now();
-        let mut issued = self.issued.lock().expect("tickets lock poisoned");
-        issued.retain(|_, (_, expires)| *expires > now);
-        issued.insert(ticket.clone(), (user, now + TICKET_TTL));
-        let expires_at = Utc::now() + TimeDelta::seconds(TICKET_TTL.as_secs() as i64);
-        (ticket, expires_at)
+        let expires = sqlx::query_scalar(
+            "INSERT INTO ws_tickets(digest,session_id,expires_at)
+            VALUES($1,$2,now()+make_interval(secs=>$3)) RETURNING expires_at",
+        )
+        .bind(auth::hash_token(&ticket))
+        .bind(user.session_id)
+        .bind(TICKET_TTL.as_secs_f64())
+        .fetch_one(&self.0)
+        .await?;
+        Ok((ticket, expires))
     }
 
-    /// Consumes a ticket. It cannot be used again, even if it has expired.
-    pub fn redeem(&self, ticket: &str) -> Option<CurrentUser> {
-        let (user, expires) = self
-            .issued
-            .lock()
-            .expect("tickets lock poisoned")
-            .remove(ticket)?;
-        (Instant::now() < expires).then_some(user)
+    pub async fn redeem(&self, ticket: &str) -> Result<Option<CurrentUser>, sqlx::Error> {
+        let row: Option<(Uuid, String, String, Uuid)> = sqlx::query_as(
+            "DELETE FROM ws_tickets t USING sessions s,users u
+             WHERE t.digest=$1 AND t.expires_at>now() AND t.session_id=s.id AND s.user_id=u.id
+             AND NOT u.disabled AND s.revoked_at IS NULL AND s.expires_at>now()
+             RETURNING u.id,u.email,u.display_name,s.id",
+        )
+        .bind(auth::hash_token(ticket))
+        .fetch_optional(&self.0)
+        .await?;
+        Ok(
+            row.map(|(id, email, display_name, session_id)| CurrentUser {
+                id,
+                email,
+                display_name,
+                session_id,
+            }),
+        )
     }
 }

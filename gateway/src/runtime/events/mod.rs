@@ -75,6 +75,7 @@ pub struct ProcessMode {
 
 #[derive(Default)]
 pub struct Hub {
+    pub(super) publisher: std::sync::OnceLock<super::relay::Publisher>,
     subscribers: Mutex<HashMap<Uuid, Vec<(u64, Outbound)>>>,
     /// Browsers following a workspace's chat list, by workspace. See `notify_workspace`.
     workspace_subscribers: Mutex<HashMap<Uuid, Vec<(u64, Outbound)>>>,
@@ -96,6 +97,29 @@ pub enum ResolveError {
 }
 
 impl Hub {
+    /// Forward only to the original handle. Never publish received frames again.
+    pub(super) fn deliver(&self, topic: Uuid, handle: u64, workspace: bool, frame: Value) {
+        let map = if workspace {
+            &self.workspace_subscribers
+        } else {
+            &self.subscribers
+        };
+        if let Some((_, tx)) = map
+            .lock()
+            .unwrap()
+            .get(&topic)
+            .and_then(|v| v.iter().find(|(id, _)| *id == handle))
+        {
+            let _ = tx.send(frame);
+        }
+    }
+
+    fn publish(&self, topic: Uuid, workspace: bool, frame: &Value) {
+        if let Some(tx) = self.publisher.get() {
+            tx.send(topic, workspace, frame);
+        }
+    }
+
     /// Registers a browser for a thread's events. Returns a handle for `unsubscribe`.
     pub fn subscribe(&self, thread_id: Uuid, outbound: Outbound) -> u64 {
         let handle = self.next_subscription.fetch_add(1, Ordering::Relaxed);
@@ -137,6 +161,7 @@ impl Hub {
     /// created, title, archived, project or deleted. Every browser in the workspace gets it, watching the chat or not.
     pub fn notify_workspace(&self, workspace_id: Uuid, thread_id: Uuid, change: &str) {
         let frame = json!({ "type": "workspaceChanged", "workspaceId": workspace_id, "threadId": thread_id, "change": change });
+        self.publish(workspace_id, true, &frame);
         let mut subscribers = self
             .workspace_subscribers
             .lock()
@@ -174,6 +199,7 @@ impl Hub {
     }
 
     fn send_to(&self, thread_id: Uuid, frame: &Value) {
+        self.publish(thread_id, false, frame);
         let mut subscribers = self.subscribers.lock().expect("subscribers lock poisoned");
         if let Some(list) = subscribers.get_mut(&thread_id) {
             list.retain(|(_, outbound)| outbound.send(frame.clone()).is_ok());
@@ -325,6 +351,7 @@ impl Hub {
         // A browser watching several chats in the environment gets the notice once.
         let mut reached = std::collections::HashSet::new();
         for thread in threads {
+            self.publish(thread, false, &frame);
             if let Some(list) = subscribers.get_mut(&thread) {
                 list.retain(|(handle, outbound)| {
                     if !reached.insert(*handle) {

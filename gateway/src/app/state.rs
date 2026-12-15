@@ -31,10 +31,10 @@ impl AppState {
         let runtime = Runtime::new(pool.clone(), runtime_config);
         Self {
             gateway_id: uuid::Uuid::new_v4(),
+            tickets: Arc::new(Tickets(pool.clone())),
             pool,
             dev_login,
             runtime,
-            tickets: Arc::default(),
             turns_per_minute: DEFAULT_TURNS_PER_MINUTE,
             storage: Arc::new(ObjectStore::local("storage")),
             code: Arc::new(crate::code::CodeConfig::default()),

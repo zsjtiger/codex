@@ -13,12 +13,25 @@ class SandboxTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.args = SimpleNamespace(
             pool=uuid4(), name="alpha", memory="1g", cpus=1, network="none",
-            codex="/opt/codex/bin/codex", config=None, image="worker", legacy=False,
+            codex="/opt/codex/bin/codex", config=None, image="worker", legacy=False, volume_driver=None,
         )
 
     def volume(self, scope):
         return next(s for s in worker.docker_command(self.args, scope)
                     if s.startswith("type=volume,"))
+
+    def test_private_volume_driver_is_stable_across_workers(self):
+        scope = (uuid4(), uuid4())
+        self.args.volume_driver = "shared:1"
+        original = self.volume(scope)
+        self.assertTrue(original.endswith(",volume-driver=shared:1"))
+        self.args.name = "beta"
+        self.assertEqual(original, self.volume(scope))
+        with self.assertRaises(ValueError):
+            self.volume(None)
+        self.args.volume_driver = "invalid,option"
+        with self.assertRaises(ValueError):
+            self.volume(scope)
 
     def test_workspace_identity(self):
         owner, thread = uuid4(), uuid4()
