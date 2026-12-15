@@ -1,0 +1,40 @@
+/* Home: greeting in the serif face, and the Active list. */
+.greeting { font-family: ui-serif, Georgia, "Times New Roman", serif; font-weight: 400; }
+.active-list { margin-top: 28px; }
+.active-header { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--text-muted); padding: 0 4px 8px; border-bottom: 1px solid var(--border); }
+.active-row { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--border); padding: 12px 4px; cursor: pointer; color: var(--text); }
+.active-row:hover { background: var(--hover); }
+.active-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+.active-text { display: flex; flex-direction: column; min-width: 0; }
+.active-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Sidebar footer: workspace name, gateway label, status dot. */
+.footer-mark { color: var(--accent); flex: none; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: #9a9a9a; flex: none; }
+.status-open { background: #28c840; }
+
+/* Model and effort sit inside the composer, beside the send arrow. */
+.composer-right .composer-options-right { gap: 4px; }
+.composer-right .pill-select { color: var(--text-muted); }
+
+/* Phones: the model and effort pickers shrink so the send button stays inside the composer. */
+@media (max-width: 600px) {
+  .composer-right { gap: 2px; min-width: 0; }
+  .composer-right .composer-options-right { gap: 0; min-width: 0; }
+  .composer-right .pill-select { max-width: 96px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* Phones: full-page views start below the sidebar-open button, and button labels stay on one line. */
+@media (max-width: 760px) {
+  .artifacts-page, .customize-page { padding-top: 56px; }
+  .add-button { white-space: nowrap; }
+}
+
+/* Chat / code switch, on the same row as the sidebar title. */
+.brand { justify-content: space-between; }
+.brand .brand-name { flex: 1; }
+.mode-toggle { display: inline-flex; gap: 2px; padding: 3px; background: var(--hover); border-radius: 10px; flex: none; }
+.mode-toggle button { position: relative; width: 40px; height: 30px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.mode-toggle button:hover { color: var(--text); }
+.mode-toggle .mode-on { background: var(--surface); color: var(--text); border-color: var(--border); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
+.mode-dot { position: absolute; top: 4px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }

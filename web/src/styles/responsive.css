@@ -1,0 +1,42 @@
+/* Search: type filter, row icons, attention dot, and key hints. */
+.search-types { display: flex; gap: 4px; flex-wrap: wrap; padding: 10px 16px 12px; border-bottom: 1px solid var(--border); }
+.search-type { padding: 6px 12px; border: none; border-radius: 8px; background: transparent; color: var(--text-muted); font: inherit; font-size: 14px; cursor: pointer; }
+.search-type:hover { color: var(--text); }
+.search-type-on { background: var(--hover); color: var(--text); }
+.search-row-icon { position: relative; display: inline-flex; flex: none; color: var(--text-muted); }
+.search-attention { position: absolute; top: -2px; right: -3px; width: 7px; height: 7px; border-radius: 50%; background: #2563eb; border: 1px solid var(--surface); }
+.search-row-hint { color: var(--text-muted); font-size: 12px; flex: none; }
+.search-footer kbd { font: inherit; font-size: 11px; padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--text); margin-right: 2px; }
+
+/* Code page: a repository waiting for its deploy key. */
+.code-pending { padding: 10px 0 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.code-key { margin: 0; padding: 10px 12px; background: var(--hover); border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Code page: the repository picker as a popover, as in the environment dialog. */
+.repo-picker { position: relative; }
+.repo-picker-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; }
+.repo-picker-add { padding: 5px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font: inherit; font-size: 14px; cursor: pointer; }
+.repo-popover { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; margin-top: 6px; padding: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.repo-popover-search { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font: inherit; margin-bottom: 4px; }
+.repo-popover-row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border: none; border-radius: 6px; background: none; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.repo-popover-row:hover, .repo-popover-row[aria-selected="true"] { background: var(--hover); }
+.repo-popover-more { margin-top: 4px; padding: 8px 10px; border: none; background: none; font: inherit; color: var(--text-muted); text-align: left; cursor: pointer; }
+.repo-popover-more:hover { color: var(--text); }
+
+/* Phones: the search footer hints wrap as whole items. */
+@media (max-width: 600px) {
+  .search-footer { flex-wrap: wrap; gap: 6px 14px; }
+  .search-footer > span { white-space: nowrap; }
+}
+
+/* Phones: banners start right of the sidebar-open button at the top left. */
+@media (max-width: 760px) {
+  .banner { margin-left: 48px; }
+}
+
+/* Code sessions: preview a page of the checkout. */
+.preview-bar { padding: 4px 16px 8px; display: flex; flex-direction: column; gap: 10px; }
+.preview-form { display: flex; gap: 8px; }
+.preview-form input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font: inherit; }
+.preview-shot { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.preview-shot img { max-width: 100%; border: 1px solid var(--border); border-radius: 10px; }

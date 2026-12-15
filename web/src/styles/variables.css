@@ -1,0 +1,38 @@
+/* Colour tokens. Dark mode follows the system setting. */
+:root {
+  --bg: #faf9f5;
+  --sidebar-bg: #f5f4ee;
+  --surface: #ffffff;
+  --text: #1f1e1b;
+  --text-muted: #6b6a65;
+  --border: #e6e4dc;
+  --hover: #ebe9e1;
+  --accent: #d97757;
+  --unread: #3b82f6;
+  --radius: 12px;
+  font-family: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #262624;
+    --sidebar-bg: #1f1e1d;
+    --surface: #30302e;
+    --text: #ecebe6;
+    --text-muted: #9b9a94;
+    --border: #3a3936;
+    --hover: #34332f;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #262624;
+  --sidebar-bg: #1f1e1d;
+  --surface: #30302e;
+  --text: #ecebe6;
+  --text-muted: #9b9a94;
+  --border: #3a3936;
+  --hover: #34332f;
+}

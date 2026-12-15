@@ -1,0 +1,109 @@
+/* Settings dialog: navigation on the left, one section on the right. */
+.settings-dialog {
+  width: min(880px, 94vw); height: min(640px, 88vh); display: flex; flex-direction: column;
+  background: var(--surface); border-radius: 16px; border: 1px solid var(--border); overflow: hidden;
+}
+.settings-header { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--border); }
+.settings-header h2 { margin: 0; font-size: 17px; font-weight: 500; }
+.settings-body { display: grid; grid-template-columns: 180px minmax(0, 1fr); flex: 1; min-height: 0; }
+.settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px; border-right: 1px solid var(--border); }
+.settings-nav-item {
+  text-align: left; padding: 8px 10px; border: none; border-radius: 8px; background: none; cursor: pointer; font: inherit; font-size: 14px; color: var(--text);
+}
+.settings-nav-item:hover { background: var(--hover); }
+.settings-nav-active { background: var(--hover); font-weight: 500; }
+.settings-content { padding: 20px 28px; overflow-y: auto; }
+.settings-title { margin: 0 0 12px; font-size: 20px; font-weight: 500; }
+.settings-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 0; border-bottom: 1px solid var(--border);
+}
+.settings-row-top { align-items: flex-start; }
+.settings-grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.memory-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.memory-note {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); font-size: 14px;
+}
+.memory-note-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.memory-note button, .memory-add button, .settings-row > button { padding: 5px 10px; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); cursor: pointer; color: var(--text); }
+.memory-edit { display: flex; flex-direction: column; gap: 6px; }
+.memory-edit textarea { width: 100%; box-sizing: border-box; border-radius: 8px; border: 1px solid var(--border); padding: 8px; font: inherit; font-size: 14px; background: var(--surface); color: var(--text); }
+.memory-add { display: flex; gap: 8px; margin-top: 8px; }
+.memory-add input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
+@media (max-width: 640px) { .settings-body { grid-template-columns: 1fr; } .settings-nav { flex-direction: row; border-right: none; border-bottom: 1px solid var(--border); } }
+
+/* Memory import panel in Settings. */
+.import-panel { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.import-prompt {
+  display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--hover);
+}
+.import-prompt code { flex: 1; white-space: pre-wrap; font-size: 13px; }
+.import-prompt button, .import-file { padding: 5px 10px; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); cursor: pointer; color: var(--text); }
+.import-panel textarea { width: 100%; box-sizing: border-box; border-radius: 8px; border: 1px solid var(--border); padding: 8px; font: inherit; font-size: 14px; background: var(--surface); color: var(--text); }
+.import-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.import-actions .primary { padding: 6px 12px; font-size: 13px; border-radius: 8px; }
+
+/* Desktop first run: pick the gateway. */
+.gateway-setup { display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; }
+.gateway-setup-card { width: min(440px, 100%); }
+.gateway-setup-card h1 { font-size: 22px; font-weight: 500; margin: 0 0 6px; }
+
+/* Workspace settings: members list and audit log. */
+.member-list, .audit-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.member-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); font-size: 14px; }
+.member-who { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.member-row select, .memory-add select { padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+.member-row button { padding: 5px 10px; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); cursor: pointer; color: var(--text); }
+.audit-row { display: grid; grid-template-columns: minmax(120px, auto) minmax(120px, auto) minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--border); font-size: 13px; align-items: center; }
+.audit-action { font-family: ui-monospace, monospace; font-size: 12px; }
+.audit-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) { .audit-row { grid-template-columns: 1fr; } }
+.settings-nav-heading { margin: 14px 10px 4px; font-size: 12px; color: var(--text-muted); }
+
+/* Sidebar chat rows: rename field, row actions and their menu. */
+.chat-row-wrap { position: relative; display: flex; align-items: center; }
+.chat-row-wrap .chat-row { flex: 1; min-width: 0; }
+.chat-row-more {
+  opacity: 0; border: none; background: none; cursor: pointer; padding: 2px 8px; font-size: 16px; color: var(--text-muted); border-radius: 6px;
+}
+.chat-row-wrap:hover .chat-row-more, .chat-row-more[aria-expanded="true"] { opacity: 1; }
+.chat-menu {
+  position: absolute; right: 4px; top: calc(100% + 2px); z-index: 20; min-width: 150px; padding: 6px; display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,0.12);
+}
+.chat-menu button { text-align: left; padding: 7px 10px; border: none; background: none; border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; color: var(--text); }
+.chat-menu button:hover { background: var(--hover); }
+.chat-menu .chat-menu-danger { color: #b3261e; }
+.chat-rename { padding: 4px 6px; }
+.chat-rename input { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
+
+/* File chips in a message: download and delete beside the name. */
+.file-chip-wrap { display: inline-flex; align-items: center; gap: 2px; }
+.file-chip-action {
+  border: none; background: none; cursor: pointer; padding: 2px 6px; border-radius: 6px; color: var(--text-muted); font-size: 14px; line-height: 1;
+}
+.file-chip-action:hover { background: var(--hover); color: var(--text); }
+.file-chip-action:disabled { opacity: 0.5; cursor: default; }
+.file-chip-danger:hover { color: #b3261e; }
+.project-page-search { width: 100%; margin: 12px 0 0; }
+.search-snippet { white-space: normal; }
+.mic-button-on { color: #b3261e; background: var(--hover); }
+
+/* Phone width: Settings fills the screen; its navigation scrolls sideways and rows wrap. */
+@media (max-width: 640px) {
+  .settings-dialog { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; border: none; }
+  .settings-body { grid-template-columns: minmax(0, 1fr); }
+  .settings-nav {
+    flex-direction: row; align-items: center; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); padding: 8px 12px; gap: 4px; white-space: nowrap;
+  }
+  .settings-nav-heading { display: none; }
+  .settings-nav-item { flex: none; padding: 6px 10px; }
+  .settings-content { padding: 16px; }
+  .settings-row { flex-wrap: wrap; gap: 12px; }
+  .settings-row > button, .settings-row > select, .settings-row > input { flex: none; }
+  .settings-grow { min-width: 0; width: 100%; }
+  .memory-add { flex-wrap: wrap; }
+  .memory-add input { min-width: 0; flex: 1 1 180px; }
+  .member-row { flex-wrap: wrap; }
+  .member-who { flex: 1 1 160px; }
+}
+.tabs-row { display: flex; gap: 6px; margin: 4px 0 16px; }

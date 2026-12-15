@@ -22,22 +22,42 @@ npm run dev                      # http://localhost:5173, proxies /api, /healthz
 
 Set `GATEWAY_URL` to point the dev proxy elsewhere.
 
-## Layout
+## Frontend layout
 
-```
+```text
 src/
-├── api/          REST client (`client.ts`), typed resources and shared types
-├── realtime/     WebSocket connection to the gateway (`socket.ts`)
-├── state/        `useCodex.ts` holds app state and handles live events;
-│                 `toolUses.ts` maps app-server items to the "Used" panel
-├── components/   screens and widgets: Home, Conversation, Composer, Sidebar,
-│                 SignIn, Preview (side panel), Markdown (safe renderer, KaTeX,
-│                 charts, highlighting), and the Artifacts, Projects, Scheduled,
-│                 Customize, Search and Usage dialogs
-├── data/         mock data used by some views
-└── styles.css    all styles, with light and dark theme variables
+├── main.tsx          React root, locale and desktop session startup
+├── app/              App shell, page navigation, layouts and state coordination
+├── features/         Auth, chat, Code, projects, artifacts, scheduled tasks,
+│                     plugins, skills, memory, settings, search and usage
+├── admin/            Dashboard, users, plans, models, execution and audit
+├── services/         HTTP resources, WebSocket, session storage and desktop bridge
+├── shared/           Shared UI, icons, Markdown, file previews and API types
+├── locales/          English and Chinese interface text
+└── styles/           Theme tokens and ordered stylesheets
 ```
 
+Start with `app/App.tsx` for page composition. `app/routes.ts` defines the public
+page selection and `app/router.ts` handles browser history. The page is stored
+in `?view=projects` (also `artifacts`, `customize`, `scheduled`, `code` or `chat`).
+The optional `mode=code` keeps the Code sidebar in other views. Active threads
+and open dialogs remain in memory. Serve `/admin` through the same HTML entry.
+The gateway enforces platform permissions.
+
+`features/auth/useSession.ts` restores the session and selects a workspace.
+`app/state/useChatStream.ts` owns thread subscriptions, saved turns, live
+updates and approvals. `app/state/useCodex.ts` combines both hooks and exposes
+chat actions. Keep transport logic under `services/` and feature-specific UI
+and state together under `features/`.
+
+Page components, chat history, Code tools and file viewers load on demand.
+Preserve the import order in `styles/styles.css` when editing shared overrides.
+Admin styles are scoped to the console and load with its page bundle.
+
+Run `npm test` on Node 22.13+ for routing, stream and quota tests. Run
+`npm run build` for type checking and a production build. The existing
+`scripts/screenshots.mjs` and `scripts/invite-flow.mjs` exercise a live gateway
+with Playwright.
 
 ## Desktop app (Tauri)
 

@@ -1,0 +1,108 @@
+/* The files of a code chat's checkout: a collapsed tree under the preview bar. */
+.checkout-files { padding: 0 16px 8px; display: flex; flex-direction: column; gap: 6px; }
+.checkout-toggle {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px;
+  border: 0; background: none; padding: 4px 0; font: inherit; color: inherit; cursor: pointer;
+}
+.checkout-tree { max-height: 280px; overflow: auto; border: 1px solid var(--border, #e5e0d6); border-radius: 8px; padding: 4px 0; }
+.checkout-row {
+  display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none;
+  padding: 4px 12px; font: inherit; font-size: 13px; color: inherit; text-align: left; cursor: pointer;
+}
+.checkout-row:hover { background: var(--hover, rgba(0, 0, 0, 0.04)); }
+.checkout-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Running a command in a code chat's checkout. */
+.run-command { padding: 0 16px 8px; display: flex; flex-direction: column; gap: 8px; }
+.run-form { display: flex; gap: 8px; }
+.run-form input {
+  flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 6px 10px;
+  border: 1px solid var(--border, #e5e0d6); border-radius: 8px; background: transparent; color: inherit;
+}
+.run-result { border: 1px solid var(--border, #e5e0d6); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.run-head { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.run-head code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-exit { font-size: 12px; white-space: nowrap; }
+.run-ok { color: var(--ok, #2e7d32); }
+.run-failed { color: var(--danger, #b3261e); }
+.run-output { margin: 0; max-height: 220px; overflow: auto; font-size: 12px; white-space: pre-wrap; }
+.run-error { color: var(--danger, #b3261e); }
+
+/* An MCP server's form asking the person for input. */
+.elicitation { display: flex; flex-direction: column; gap: 8px; }
+.elicitation-message { font-size: 14px; }
+.elicitation-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.elicitation-field input, .elicitation-field select {
+  font: inherit; padding: 6px 8px; border: 1px solid var(--border, #e5e0d6); border-radius: 6px; background: transparent; color: inherit;
+}
+.elicitation-field input[type="checkbox"] { width: auto; align-self: flex-start; margin: 0; }
+
+/* Codex limits per environment, under the token usage in the usage dialog. */
+.limit-list { margin-top: 18px; display: flex; flex-direction: column; gap: 14px; }
+.limit-heading { font-size: 16px; margin: 0; }
+.limit-environment { border-top: 1px solid var(--border, #e5e0d6); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.limit-environment h3 { font-size: 14px; margin: 0; }
+.limit-window { display: flex; flex-direction: column; gap: 4px; }
+.limit-bar { height: 6px; border-radius: 3px; background: var(--border, #e5e0d6); overflow: hidden; }
+.limit-bar span { display: block; height: 100%; background: var(--accent, #d97757); }
+
+/* "Check now" on the plugins page: asks codex what is running for the connectors. */
+.live-check { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+
+.settings-subheading { margin-top: 18px; }
+
+/* Skills codex finds in the environment, on the plugins page. */
+.codex-skills { margin-top: 24px; display: flex; flex-direction: column; gap: 8px; }
+.codex-skills-title { font-size: 16px; margin: 0; }
+.codex-skill-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
+.codex-skill { display: flex; flex-direction: column; gap: 2px; }
+.codex-skill code { overflow-wrap: anywhere; }
+.codex-skill-errors { padding-left: 18px; margin: 0; }
+.codex-plugin-group { display: flex; flex-direction: column; gap: 6px; }
+
+/* Warnings and notices codex sends, shown above the chat. */
+.notice-warning { border-color: #c98a1b; }
+.notice-info { border-color: var(--border, #e5e0d6); }
+
+/* Changing files in a code chat's checkout: the tree's actions and the file editor in the preview panel. */
+.checkout-toolbar { display: flex; gap: 14px; padding: 0 2px 4px; }
+.checkout-row { position: relative; }
+.checkout-row-actions { display: inline-flex; gap: 8px; padding-right: 12px; }
+.checkout-row-actions .link-button { font-size: 12px; }
+.checkout-editor { display: flex; flex-direction: column; gap: 10px; height: 100%; }
+.checkout-editor-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.checkout-editor-text {
+  flex: 1; min-height: 360px; width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;
+  padding: 12px; border: 1px solid var(--border, #e5e0d6); border-radius: 8px; background: transparent; color: inherit; resize: vertical;
+}
+.checkout-line { display: flex; align-items: center; }
+.checkout-line .checkout-row { flex: 1; min-width: 0; }
+
+/* A turn codex was rewound past stays in the history, but muted. */
+.turn-reverted { opacity: 0.55; }
+.reverted-note { margin-bottom: 2px; }
+
+/* A chat's goal, above its conversation. */
+.goal-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 6px 16px; font-size: 13px; }
+.goal-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.goal-objective { font-weight: 600; overflow-wrap: anywhere; }
+.goal-status { border: 1px solid var(--border, #e5e0d6); border-radius: 999px; padding: 1px 8px; font-size: 12px; }
+.goal-complete { color: var(--ok, #2e7d32); }
+.goal-blocked, .goal-usageLimited, .goal-budgetLimited { color: var(--danger, #b3261e); }
+.goal-actions { display: flex; gap: 10px; }
+
+/* Background terminals codex runs for a code chat. */
+.codex-terminal-command { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+
+/* Options for a command run from a code chat, and the input and size of a running one. */
+.run-options { display: flex; gap: 16px; }
+.run-options label { display: flex; align-items: center; gap: 6px; }
+
+.reply-next-step { margin: 12px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Codex admin settings: the config editor's controls sit in a wrapping row, and fields fill their column. */
+.codex-admin-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.codex-admin-controls input, .codex-admin-controls select { flex: 1 1 160px; min-width: 0; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
+.settings-grow input[type="text"], .settings-grow input:not([type]), .settings-grow textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
+.settings-grow textarea { font-family: ui-monospace, monospace; }
+.settings-subtitle { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
