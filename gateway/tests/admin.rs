@@ -434,7 +434,7 @@ async fn plan_inheritance_and_dashboard(pool: PgPool) {
     );
     let update = format!("{plans}/free");
     let limits =
-        json!({"daily_tokens":100,"monthly_tokens":null,"turns_per_minute":5,"max_active":1});
+        json!({"daily_tokens":100,"monthly_tokens":null,"turns_per_minute":5,"max_active":1,"max_sandboxes":2,"daily_sandbox_seconds":3600,"storage_mib":100});
     assert_eq!(
         call(&state, "PATCH", &update, &token, Some(limits.clone()))
             .await
@@ -450,7 +450,7 @@ async fn plan_inheritance_and_dashboard(pool: PgPool) {
     sqlx::query("INSERT INTO usage_records(workspace_id,user_id,input_tokens,recorded_at) VALUES($1::uuid,$2,1,now()-interval '8 days')").bind(&ws).bind(user).execute(&pool).await.unwrap();
     assert!(codex_gateway::ratelimit::begin(&state, user).await.is_err());
     let personal =
-        json!({"action":"set_quotas","daily_tokens":101,"monthly_tokens":null,"max_active":null});
+        json!({"action":"set_quotas","daily_tokens":101,"monthly_tokens":null,"max_active":null,"max_sandboxes":0,"storage_mib":50});
     assert_eq!(
         call(&state, "PATCH", &account, &admin, Some(personal))
             .await
@@ -465,6 +465,12 @@ async fn plan_inheritance_and_dashboard(pool: PgPool) {
         .unwrap();
     let (_, users) = call(&state, "GET", "/api/v1/admin/users?q=member", &admin, None).await;
     assert_eq!(users["plans"]["free"]["daily_tokens"], 100);
+    assert_eq!(users["plans"]["free"]["max_sandboxes"], 2);
+    assert_eq!(users["plans"]["free"]["daily_sandbox_seconds"], 3600);
+    assert_eq!(users["plans"]["free"]["storage_mib"], 100);
+    assert_eq!(users["users"][0]["max_sandboxes"], 0);
+    assert_eq!(users["users"][0]["storage_mib"], 50);
+    assert_eq!(users["users"][0]["sandbox_active"], 0);
     assert_eq!(users["users"][0]["plan_id"], "free");
     assert_eq!(
         call(

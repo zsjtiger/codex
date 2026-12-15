@@ -13,7 +13,14 @@ import { useI18n } from "../i18n";
 import { SparkIcon } from "./icons";
 import "./admin.css";
 
-const fields = ["daily_tokens", "monthly_tokens", "max_active"] as const;
+const fields = [
+  "daily_tokens",
+  "monthly_tokens",
+  "max_active",
+  "max_sandboxes",
+  "daily_sandbox_seconds",
+  "storage_mib",
+] as const;
 type Quotas = Record<(typeof fields)[number], number | null>;
 type Account = User &
   Quotas & {
@@ -22,6 +29,9 @@ type Account = User &
     disabled: boolean;
     turns_per_minute: number | null;
     sessions: number;
+    stored_bytes: number;
+    sandbox_active: number;
+    sandbox_seconds: number;
     input: number;
     output: number;
   };
@@ -83,6 +93,9 @@ export function AdminConsole({
   const quotaLabels = {
     daily_tokens: tr("每日 Token", "Daily tokens"),
     monthly_tokens: tr("每月 Token", "Monthly tokens"),
+    max_sandboxes: tr("同时运行的沙箱", "Running sandboxes"),
+    daily_sandbox_seconds: tr("每日沙箱时长（秒）", "Sandbox seconds/day"),
+    storage_mib: tr("附件存储（MiB）", "Attachment storage (MiB)"),
     max_active: tr("并发任务（含排队）", "Active jobs (including queued)"),
   };
   const labels: Record<Action, string> = {
@@ -601,10 +614,20 @@ export function AdminConsole({
                       void change("set_quotas", {
                         daily_tokens: read("daily_tokens"),
                         monthly_tokens: read("monthly_tokens"),
+                        max_sandboxes: read("max_sandboxes"),
+                        daily_sandbox_seconds: read("daily_sandbox_seconds"),
+                        storage_mib: read("storage_mib"),
                         max_active: read("max_active"),
                       });
                     }}
                   >
+                    <p>
+                      {tr("运行沙箱", "Running sandboxes")}{" "}
+                      {target.sandbox_active} · {tr("今日执行", "Today")}{" "}
+                      {target.sandbox_seconds} s ·{" "}
+                      {tr("附件已用", "Attachments")}{" "}
+                      {(target.stored_bytes / 1048576).toFixed(2)} MiB
+                    </p>
                     {fields.map((k) => (
                       <label className="ba-quota" key={k}>
                         {quotaLabels[k]}
@@ -613,7 +636,11 @@ export function AdminConsole({
                           type="number"
                           min={0}
                           max={
-                            k === "max_active" ? 10000 : Number.MAX_SAFE_INTEGER
+                            k.startsWith("max_")
+                              ? 10000
+                              : k.endsWith("tokens")
+                                ? Number.MAX_SAFE_INTEGER
+                                : 2147483647
                           }
                           defaultValue={target[k] ?? ""}
                           placeholder={String(
@@ -624,8 +651,8 @@ export function AdminConsole({
                     ))}
                     <p>
                       {tr(
-                        "留空继承套餐，无套餐时不限，0 暂停新任务。按 UTC 自然日和自然月统计已入账用量，已运行任务可能超额。",
-                        "Blank inherits the plan or is unlimited. Zero blocks new jobs. Settled usage resets by UTC day and month. Running jobs can exceed quotas.",
+                        "留空继承套餐，无套餐时不限，0 停用对应资源。按 UTC 统计，沙箱额度不足时排队，运行中任务可能超额。附件不含工作卷。",
+                        "Blank inherits the plan or is unlimited. Zero disables that resource. Sandbox limits defer queued work. Running jobs may exceed UTC quotas. Volumes excluded.",
                       )}
                     </p>
                     <button className="ba-solid" disabled={saving}>

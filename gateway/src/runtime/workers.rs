@@ -366,9 +366,10 @@ async fn claim(
     if paused {
         return Ok(None);
     }
-    let next: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT t.id,th.id FROM threads th JOIN turns t ON th.id=t.thread_id
+    let next: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT t.id,th.id,t.created_by FROM threads th JOIN turns t ON th.id=t.thread_id
   WHERE th.environment_id=$1 AND t.status='queued' AND t.dispatch_started_at IS NULL
+    AND (t.created_by IS NULL OR sandbox_available(t.created_by))
     AND (th.executor_name IS NULL OR th.executor_name=$2)
     AND NOT EXISTS (SELECT FROM turns prev WHERE prev.thread_id=th.id AND prev.seq<t.seq
                     AND prev.status IN ('queued','running'))
@@ -378,9 +379,27 @@ async fn claim(
     .bind(&key.1)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((id, thread)) = next else {
+    let Some((id, thread, user)) = next else {
         return Ok(None);
     };
+    // A second statement after the account lock sees other workers' committed claims.
+    if let Some(user) = user {
+        if sqlx::query("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED")
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        if !sqlx::query_scalar::<_, bool>("SELECT sandbox_available($1)")
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            return Ok(None);
+        }
+    }
     sqlx::query("UPDATE threads SET executor_name=$2 WHERE id=$1")
         .bind(thread)
         .bind(&key.1)
@@ -447,5 +466,55 @@ mod tests {
         assert!(claim(&state, owner, "hash").await.unwrap().is_some());
         assert_eq!(dispatch::recover(&state).await.unwrap(), 1);
         assert!(claim(&state, owner, "hash").await.unwrap().is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sandbox_limits_serialize_claims_and_preserve_history(pool: sqlx::PgPool) {
+        let state = AppState::new(pool.clone(), false, RuntimeConfig::default());
+        let user:Uuid=sqlx::query_scalar("INSERT INTO users(email,display_name,plan_id) VALUES('one@example.org','One','free') RETURNING id").fetch_one(&pool).await.unwrap();
+        sqlx::query("UPDATE account_plans SET max_sandboxes=1 WHERE id='free'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ws: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces(slug,name) VALUES('test','Test') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let env:Uuid=sqlx::query_scalar("INSERT INTO environments(workspace_id,name,endpoint,executor_hash) VALUES($1,'pool','worker://pool','hash') RETURNING id").bind(ws).fetch_one(&pool).await.unwrap();
+        for _ in 0..2 {
+            sqlx::query("WITH th AS (INSERT INTO threads(workspace_id,environment_id,created_by) VALUES($1,$2,$3) RETURNING id)
+                INSERT INTO turns(thread_id,created_by,seq,input) SELECT id,$3,1,'test' FROM th")
+                .bind(ws).bind(env).bind(user).execute(&pool).await.unwrap();
+        }
+        let a = (env, "one".into());
+        let b = (env, "two".into());
+        let (one, two) = tokio::join!(claim(&state, &a, "hash"), claim(&state, &b, "hash"));
+        assert_ne!(one.unwrap().is_some(), two.unwrap().is_some());
+        sqlx::query("UPDATE turns SET status='completed',completed_at=now() WHERE executor_name IS NOT NULL").execute(&pool).await.unwrap();
+        sqlx::query("DELETE FROM turns WHERE status='completed'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE sandbox_intervals SET started=date_trunc('day',now(),'UTC')-interval '1 hour',finished=date_trunc('day',now(),'UTC')+interval '30 seconds'").execute(&pool).await.unwrap();
+        let usage: (i64, i64) =
+            sqlx::query_as("SELECT active,seconds::bigint FROM sandbox_usage($1)")
+                .bind(user)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(usage, (0, 30));
+        sqlx::query("UPDATE account_plans SET daily_sandbox_seconds=30 WHERE id='free'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(claim(&state, &a, "hash").await.unwrap().is_none());
+        sqlx::query("UPDATE users SET daily_sandbox_seconds=60 WHERE id=$1")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(claim(&state, &a, "hash").await.unwrap().is_some());
     }
 }

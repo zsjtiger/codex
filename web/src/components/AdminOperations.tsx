@@ -8,6 +8,9 @@ export type Plan = {
   turns_per_minute: number;
   daily_tokens: number | null;
   monthly_tokens: number | null;
+  max_sandboxes: number | null;
+  daily_sandbox_seconds: number | null;
+  storage_mib: number | null;
   max_active: number | null;
 };
 type Day = {
@@ -226,6 +229,9 @@ export function AdminPlans({ revision }: { revision: number }) {
     turns_per_minute: zh ? "轮次 / 分钟" : "Turns per minute",
     daily_tokens: zh ? "每日 Token" : "Daily tokens",
     monthly_tokens: zh ? "每月 Token" : "Monthly tokens",
+    max_sandboxes: zh ? "同时运行的沙箱" : "Running sandboxes",
+    daily_sandbox_seconds: zh ? "每日沙箱时长（秒）" : "Sandbox seconds/day",
+    storage_mib: zh ? "附件存储（MiB）" : "Attachment storage (MiB)",
     max_active: zh ? "并发任务（含排队）" : "Active jobs (including queued)",
   };
   async function save(plan: Plan, form: HTMLFormElement) {
@@ -268,8 +274,8 @@ export function AdminPlans({ revision }: { revision: number }) {
       <h2>{zh ? "套餐配额" : "Plan quotas"}</h2>
       <p>
         {zh
-          ? "在「用户与限额」中分配套餐。个人额度优先，套餐留空表示不限，0 暂停新任务。"
-          : "Assign plans in Users & limits. Personal overrides take priority. Blank means unlimited, zero blocks new jobs."}
+          ? "在「用户与限额」中分配套餐。个人额度优先，套餐留空表示不限，0 停用对应资源。沙箱额度不足时任务排队，附件额度不含工作卷。"
+          : "Assign plans in Users & limits. Personal overrides take priority. Blank means unlimited. Zero disables that resource. Sandbox limits defer queued work. Attachment limits exclude volumes."}
       </p>
       {notice && <p role="status">{notice}</p>}
       {error ? (
@@ -300,7 +306,13 @@ export function AdminPlans({ revision }: { revision: number }) {
                     name={k}
                     type="number"
                     min={0}
-                    max={k.endsWith("tokens") ? Number.MAX_SAFE_INTEGER : 10000}
+                    max={
+                      k.endsWith("tokens")
+                        ? Number.MAX_SAFE_INTEGER
+                        : k === "storage_mib" || k === "daily_sandbox_seconds"
+                          ? 2147483647
+                          : 10000
+                    }
                     required={k === "turns_per_minute"}
                     defaultValue={p[k] ?? ""}
                     placeholder={zh ? "不限" : "Unlimited"}

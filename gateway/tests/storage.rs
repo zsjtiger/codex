@@ -151,6 +151,13 @@ async fn attachment_bytes_are_stored_in_s3_and_removed_on_delete(pool: PgPool) {
         .await;
 
     let content = format!("/api/v1/attachments/{id}/content");
+    sqlx::query("UPDATE users SET storage_mib=0 WHERE email='owner@example.com'")
+        .execute(&pool).await.unwrap();
+    let (blocked, _, _) =
+        call_raw(&state, "PUT", &content, &owner, "text/plain", bytes.clone()).await;
+    assert_eq!(blocked, StatusCode::CONFLICT);
+    sqlx::query("UPDATE users SET storage_mib=1 WHERE email='owner@example.com'")
+        .execute(&pool).await.unwrap();
     let (status, _, _) =
         call_raw(&state, "PUT", &content, &owner, "text/plain", bytes.clone()).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

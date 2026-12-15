@@ -429,15 +429,20 @@ async fn upload(
     } else {
         None
     };
+    let mut tx = reserve_storage(&state, user.id, size_bytes).await?;
+    let changed = sqlx::query("UPDATE attachments SET uploaded=true, extracted_text=$2 WHERE id=$1 AND NOT uploaded")
+        .bind(id)
+        .bind(text)
+        .execute(&mut *tx)
+        .await?;
+    if changed.rows_affected() != 1 {
+        return Err(ApiError::Conflict("attachment no longer pending".into()));
+    }
     state.storage.put(&storage_key, body).await.map_err(|err| {
         tracing::error!(%err, "could not store attachment");
         ApiError::Internal
     })?;
-    sqlx::query("UPDATE attachments SET uploaded = true, extracted_text = $2 WHERE id = $1")
-        .bind(id)
-        .bind(text)
-        .execute(&state.pool)
-        .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -478,4 +483,32 @@ async fn download(
         bytes,
     )
         .into_response())
+}
+
+// Serialize uploads and saved chats across all workspaces for this account.
+pub(super) async fn reserve_storage(
+    state: &AppState,
+    user: Uuid,
+    bytes: i64,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    let limit: Option<i32> = sqlx::query_scalar(
+        "SELECT coalesce(u.storage_mib,p.storage_mib) FROM users u
+         LEFT JOIN account_plans p ON p.id=u.plan_id WHERE u.id=$1 FOR NO KEY UPDATE OF u",
+    )
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(mib) = limit {
+        let used: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(size_bytes),0)::bigint FROM attachments WHERE uploaded_by=$1 AND uploaded",
+        )
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+        if mib == 0 || bytes > i64::from(mib) * 1_048_576 - used {
+            return Err(ApiError::Conflict("Account attachment storage quota exceeded".into()));
+        }
+    }
+    Ok(tx)
 }

@@ -56,6 +56,12 @@ struct Limits {
     monthly_tokens: Option<i64>,
     #[serde(deserialize_with = "Option::deserialize")]
     max_active: Option<i32>,
+    #[serde(default, deserialize_with = "super::admin::optional_limit")]
+    max_sandboxes: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "super::admin::optional_limit")]
+    daily_sandbox_seconds: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "super::admin::optional_limit")]
+    storage_mib: Option<Option<i32>>,
 }
 async fn update(
     State(state): State<AppState>,
@@ -79,10 +85,14 @@ async fn update(
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(ApiError::NotFound)?;
+    let [slots, seconds, storage] = super::admin::resource_limits(
+        &before,
+        [l.max_sandboxes, l.daily_sandbox_seconds, l.storage_mib],
+    )?;
     let after:Value=sqlx::query_scalar(
- "UPDATE account_plans p SET turns_per_minute=$2,daily_tokens=$3,monthly_tokens=$4,max_active=$5
+ "UPDATE account_plans p SET turns_per_minute=$2,daily_tokens=$3,monthly_tokens=$4,max_active=$5,max_sandboxes=$6,daily_sandbox_seconds=$7,storage_mib=$8
   WHERE id=$1 RETURNING to_jsonb(p)")
- .bind(&id).bind(l.turns_per_minute).bind(l.daily_tokens).bind(l.monthly_tokens).bind(l.max_active)
+ .bind(&id).bind(l.turns_per_minute).bind(l.daily_tokens).bind(l.monthly_tokens).bind(l.max_active).bind(slots).bind(seconds).bind(storage)
  .fetch_one(&mut *tx).await?;
     sqlx::query("INSERT INTO platform_audit(actor_id,target_id,action,details) VALUES($1,$1,'edit_plan',$2)")
  .bind(actor).bind(json!({"previous":before,"current":after})).execute(&mut *tx).await?;

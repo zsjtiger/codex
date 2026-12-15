@@ -187,6 +187,7 @@ async fn save_thread_to_project(
     let storage_key = format!("workspaces/{workspace_id}/attachments/{attachment_id}");
     let sha = hex::encode(Sha256::digest(&bytes));
     let size = bytes.len() as i64;
+    let mut tx = super::attachments::reserve_storage(&state, user.id, size).await?;
     state
         .storage
         .put(&storage_key, axum::body::Bytes::from(bytes))
@@ -211,8 +212,9 @@ async fn save_thread_to_project(
         .bind(&sha)
         .bind(&storage_key)
         .bind(&text)
-        .fetch_one(&state.pool)
+        .fetch_one(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(view)))
 }
 
