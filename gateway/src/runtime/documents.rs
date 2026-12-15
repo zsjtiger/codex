@@ -175,7 +175,7 @@ pub(crate) async fn apply_creates(
         }
         let title = match create.title {
             Some(title) => title.chars().take(200).collect(),
-            None => super::dispatch::document_title(&content),
+            None => super::executor::document_title(&content),
         };
         sqlx::query(
             "INSERT INTO artifacts (workspace_id, thread_id, title, kind, content, created_by)

@@ -5,14 +5,17 @@
 //! gateway starts with its own `CODEX_HOME`. Callers hold a `Lease` while they use
 //! a connection; idle local processes are stopped once no lease is held.
 
-pub mod dispatch;
+pub mod executor;
+pub use executor as dispatch;
 pub mod workers;
 pub mod documents;
-pub mod hub;
+pub mod events;
+pub use events as hub;
 pub mod native_skills;
 pub mod outputs;
 pub mod rpc;
-pub mod schedule;
+pub mod scheduler;
+pub use scheduler as schedule;
 
 use std::{
     collections::HashMap,
@@ -32,7 +35,7 @@ use sqlx::PgPool;
 use tokio::{process::Child, sync::Mutex};
 use uuid::Uuid;
 
-pub use hub::Hub;
+pub use events::Hub;
 pub use rpc::{Notification, RpcConnection, RpcError};
 
 const LAUNCH_ATTEMPTS: u32 = 120;

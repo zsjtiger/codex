@@ -197,26 +197,30 @@ gateway does not know how to answer get a JSON-RPC "method not found" error.
 ## Layout
 
 ```
-migrations/            schema, applied in order at startup (0001 to 0012)
+migrations/          schema applied in order at startup
 src/
-├── main.rs         startup: config, pool, migrations, storage, serve
-├── lib.rs          router assembly
-├── config.rs       environment configuration, including storage settings
-├── state.rs        shared AppState
-├── error.rs        ApiError → HTTP responses; sqlx error mapping
-├── auth.rs         bearer token extractor and token hashing
-├── password.rs     Argon2id password hashing and verification
-├── storage.rs      attachment bytes: local disk or S3
-├── authz.rs        roles and workspace membership checks
-├── audit.rs        audit writes and the audit-log endpoint
-├── validate.rs     input validation and pagination bounds
-├── ws.rs           browser WebSocket: auth, subscriptions, approvals
-├── runtime/
-│   ├── rpc.rs      JSON-RPC over WebSocket to app-server
-│   ├── mod.rs      connection leases, local launch, idle reaper, thread locks
-│   ├── hub.rs      routes events and approvals to browser subscribers
-│   └── dispatch.rs per-thread turn queue, turn lifecycle, restart recovery
-└── routes/         one module per resource
+├── main.rs          Tokio entry point
+├── lib.rs           module exports and compatibility paths
+├── app/             bootstrap, router assembly, config, shared state
+├── api/             REST handlers and browser WebSocket
+│   ├── admin/       accounts, plans, model administration, operations
+│   ├── chat/        thread CRUD, turns, review and other actions
+│   ├── code/        repositories, checkouts, GitHub integration
+│   ├── environments/ runtime settings and environment management
+│   └── websocket/   subscriptions, tickets, approval responses
+├── services/        chat submission, account policy, billing, models, OAuth, audit, code
+├── repositories/    PostgreSQL queries for threads, turns, models, usage, users, workers
+├── middleware/      authentication, workspace authorization, rate limits, CORS
+├── infrastructure/  storage, GitHub client, provider relay, password hashes
+├── shared/          errors, extractors, validation, serialization
+└── runtime/
+    ├── mod.rs       connection leases, launch, idle reaping and thread locks
+    ├── executor/    queue, context, commands, completion and side effects
+    ├── events/      browser event routing, approvals and persistence
+    ├── workers/     worker sessions and private sandbox connections
+    ├── scheduler.rs scheduled tasks
+    └── rpc.rs       JSON-RPC over WebSocket to app-server
+tests/turn_repository.rs transaction visibility, sequence allocation and local claims
 tests/api.rs        REST API tests
 tests/auth_password.rs  username and password sign-in and registration
 tests/features.rs   projects, skills, artifacts, search, attachments
@@ -231,6 +235,28 @@ tests/runtime.rs    turn dispatch against a mock app-server
 tests/realtime.rs   WebSocket, approvals, ordering, recovery, local launch
 tests/common/       mock app-server and helpers
 ```
+
+### Following a chat turn
+
+1. The handler in `api/chat/turns.rs` extracts the request. `services/chat.rs` validates
+   workspace access, attachments, model permissions and skills.
+2. The service opens a rate-limited transaction. `repositories/turns.rs` locks the
+   thread, assigns its next sequence number and inserts the turn. The service commits
+   before notifying the executor.
+3. `runtime/executor/queue.rs` drains local and direct remote queues. Pool workers
+   claim work through `repositories/workers.rs`. Both paths enter the same executor.
+4. `runtime/events/` delivers live events and records replies. The executor collects
+   token counts and records usage through `services/billing.rs` before releasing the slot.
+
+Keep HTTP extraction in `api/`. Put shared policies in `services/` and reusable SQL
+in `repositories/`. Some resource-specific handlers still own their queries.
+Runtime code can use services directly without importing HTTP handlers.
+The library keeps the original `routes`, `runtime::dispatch`, `runtime::hub` and
+`runtime::schedule` paths available for existing callers.
+
+**Deployment limitation.** Startup recovery assumes a single Gateway owns the
+database's active turns. Multiple workers can connect to that Gateway. Starting a
+second Gateway against the same database can mark the first one's turns as failed.
 
 ## Cross-origin access (desktop app)
 
