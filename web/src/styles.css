@@ -1129,7 +1129,6 @@ html.desktop .app { height: 100vh; margin-top: 0; }
 .pd-viewer-body pre { margin: 0; white-space: pre-wrap; font-size: 13px; line-height: 1.6; }
 @media (max-width: 760px) { .pd-files { grid-template-columns: 1fr; } .pd-tree { border-right: 0; border-bottom: 1px solid var(--border); } .pd-facts { grid-template-columns: 1fr; } .pd-field { grid-template-columns: 1fr; gap: 2px; } }
 .pd-frontmatter { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 12px; white-space: pre-wrap; }
-.reply-suggest, .reply-revert, .reply-fork { width: auto; padding: 0 8px; font-size: 12px; }
 
 
 /* The files of a code chat's checkout: a collapsed tree under the preview bar. */
@@ -1232,14 +1231,7 @@ html.desktop .app { height: 100vh; margin-top: 0; }
 .run-options { display: flex; gap: 16px; }
 .run-options label { display: flex; align-items: center; gap: 6px; }
 
-/* codex's suggestion of what to write next, above the composer. */
-.suggestion { display: flex; align-items: center; gap: 8px; margin: 0 auto 8px; max-width: 100%; }
-.suggestion-use {
-  flex: 1; min-width: 0; text-align: left; border: 1px dashed var(--border, #e5e0d6); border-radius: 999px;
-  padding: 6px 14px; background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.suggestion-use:hover { background: var(--hover, rgba(0, 0, 0, 0.04)); }
+.reply-next-step { margin: 12px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Codex admin settings: the config editor's controls sit in a wrapping row, and fields fill their column. */
 .codex-admin-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }

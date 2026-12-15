@@ -25,14 +25,6 @@ function relativeTime(iso: string): string {
 }
 
 interface ReplyActionsProps {
-  /** Asks codex what to write next, from this turn. */
-  onSuggest?: (turn: Turn) => void;
-  /** A suggestion for this turn is being made. */
-  pending?: boolean;
-  /** Starts a new chat from this reply. */
-  onFork?: (turnId: string) => void;
-  /** Rewinds the chat to before this turn. */
-  onRevert?: (turnId: string) => void;
   turn: Turn;
   reply: string;
   onFeedback: (turnId: string, rating: "up" | "down" | null) => void;
@@ -106,7 +98,7 @@ function PluginDesignCard({ draft, onSave }: { draft: PluginDraft; onSave: () =>
   );
 }
 
-function ReplyActions({ turn, reply, onFeedback, onRegenerate, onSaveDocument, onSummarize, onFork, onRevert, onSuggest, pending }: ReplyActionsProps) {
+function ReplyActions({ turn, reply, onFeedback, onRegenerate, onSaveDocument, onSummarize }: ReplyActionsProps) {
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const timer = useRef<number | undefined>(undefined);
@@ -159,30 +151,6 @@ function ReplyActions({ turn, reply, onFeedback, onRegenerate, onSaveDocument, o
       {onSaveDocument && (
         <button type="button" className="reply-action" onClick={() => onSaveDocument(reply)} aria-label={tx("Save as document")} title={tx("Save as document")}>
           <FileIcon />
-        </button>
-      )}
-      {onSuggest && turn.codex_turn_id && !turn.reverted_at && (
-        <button type="button" className="reply-action reply-suggest" disabled={pending} onClick={() => onSuggest(turn)}>
-          {pending ? tx("Suggesting…") : tx("Suggest next")}
-        </button>
-      )}
-      {onRevert && !turn.reverted_at && (
-        <button
-          type="button"
-          className="reply-action reply-revert"
-          onClick={() => {
-            // Rewinding codex cannot be undone from the chat, and the turns after this one are marked as reverted.
-            if (window.confirm(tx("Rewind the chat to before this turn? The turns from here on are marked as reverted, and codex starts again from before them."))) {
-              onRevert(turn.id);
-            }
-          }}
-        >
-          {tx("Revert to before")}
-        </button>
-      )}
-      {onFork && (
-        <button type="button" className="reply-action reply-fork" onClick={() => onFork(turn.id)}>
-          {tx("Fork")}
         </button>
       )}
       {onSummarize && (
@@ -584,12 +552,6 @@ function CodeActivity({ activity }: { activity: Activity }) {
 }
 
 interface ConversationProps {
-  /** Starts a new chat from a reply. */
-  onFork?: (turnId: string) => void;
-  /** Rewinds the chat to before this turn. */
-  onRevert?: (turnId: string) => void;
-  /** Asks codex what the person might write next, from this turn. */
-  onSuggest?: (turn: Turn) => void;
   /** Suggestions being made or ready, by codex turn. */
   predictions?: Record<string, Prediction>;
   /** Saves the plugin a reply designed. */
@@ -612,7 +574,7 @@ interface ConversationProps {
   onSummarize?: (turnId: string) => void;
 }
 
-export function Conversation({ variant = "chat", turns, agentText, activity, work = {}, diffs = {}, approvals, onAnswer, onFeedback, onRegenerate, onSaveDocument, onSummarize, onAddPlugin, onFork, onRevert, onSuggest, predictions = {} }: ConversationProps) {
+export function Conversation({ variant = "chat", turns, agentText, activity, work = {}, diffs = {}, approvals, onAnswer, onFeedback, onRegenerate, onSaveDocument, onSummarize, onAddPlugin, predictions = {} }: ConversationProps) {
   const code = variant === "code";
   return (
     <div className={code ? "conversation code-conversation" : "conversation"}>
@@ -621,6 +583,13 @@ export function Conversation({ variant = "chat", turns, agentText, activity, wor
         const rawReply = (turn.codex_turn_id ? agentText[turn.codex_turn_id] : undefined) || turn.reply || undefined;
         // Document edits the model made are applied by the gateway; the reader sees a note instead of the block.
         const { text: reply, edited, created } = splitDocumentEdits(rawReply ?? "");
+        const prediction = turn.codex_turn_id ? predictions[turn.codex_turn_id] : undefined;
+        const suggestion = turn.status === "completed" && !turn.reverted_at && prediction?.status === "ready"
+          ? prediction.text.trim()
+          : "";
+        const nextStep = suggestion && !reply.includes(suggestion) && (
+          <p className="reply-next-step">{suggestion}</p>
+        );
         const pluginDraft = turn.status === "completed" && onAddPlugin ? parsePluginDraft(rawReply ?? "") : null;
         const changeNote = created > 0 ? tx("Saved a document in this chat.") : edited > 0 ? tx("Updated a document in this chat.") : null;
         const live = turn.codex_turn_id ? activity[turn.codex_turn_id] : undefined;
@@ -653,8 +622,9 @@ export function Conversation({ variant = "chat", turns, agentText, activity, wor
                     {reply && <MarkdownView source={withoutPluginBlock(reply, pluginDraft)} />}
                   {pluginDraft && onAddPlugin && <PluginDesignCard draft={pluginDraft} onSave={() => onAddPlugin(pluginDraft)} />}
                     {changeNote && <p className="muted small doc-edited">{changeNote}</p>}
+                    {nextStep}
                   </div>
-                  {turn.status === "completed" && <ReplyActions turn={turn} reply={reply} onFeedback={onFeedback} onRegenerate={onRegenerate} onSaveDocument={onSaveDocument} onSummarize={onSummarize} onFork={onFork} onRevert={onRevert} onSuggest={onSuggest} pending={predictions[turn.codex_turn_id ?? ""]?.status === "pending"} />}
+                  {turn.status === "completed" && <ReplyActions turn={turn} reply={reply} onFeedback={onFeedback} onRegenerate={onRegenerate} onSaveDocument={onSaveDocument} onSummarize={onSummarize} />}
                 </>
               )}
               {(turn.status !== "completed" && turn.status !== "running" && turn.status !== "queued") || turn.error ? (
@@ -684,8 +654,9 @@ export function Conversation({ variant = "chat", turns, agentText, activity, wor
                   {reply && <MarkdownView source={withoutPluginBlock(reply, pluginDraft)} />}
                   {pluginDraft && onAddPlugin && <PluginDesignCard draft={pluginDraft} onSave={() => onAddPlugin(pluginDraft)} />}
                   {changeNote && <p className="muted small doc-edited">{changeNote}</p>}
+                  {nextStep}
                 </div>
-                {turn.status === "completed" && <ReplyActions turn={turn} reply={reply} onFeedback={onFeedback} onRegenerate={onRegenerate} onSaveDocument={onSaveDocument} onSummarize={onSummarize} onFork={onFork} onRevert={onRevert} onSuggest={onSuggest} pending={predictions[turn.codex_turn_id ?? ""]?.status === "pending"} />}
+                {turn.status === "completed" && <ReplyActions turn={turn} reply={reply} onFeedback={onFeedback} onRegenerate={onRegenerate} onSaveDocument={onSaveDocument} onSummarize={onSummarize} />}
               </>
             )}
             <div className={`turn-status status-${turn.status}`}>
