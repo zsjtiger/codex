@@ -2,6 +2,7 @@ use axum::Router;
 
 use crate::state::AppState;
 
+mod admin;
 mod artifacts;
 mod checkout;
 mod code;
@@ -28,6 +29,7 @@ mod workspaces;
 pub fn router() -> Router<AppState> {
     let api = Router::new()
         .merge(auth::routes())
+        .merge(admin::routes())
         .merge(workspaces::routes())
         .merge(members::routes())
         .merge(environments::routes())

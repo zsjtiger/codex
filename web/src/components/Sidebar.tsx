@@ -266,6 +266,9 @@ export function Sidebar(props: SidebarProps) {
         {accountOpen && (
           <div className="account-menu" role="menu">
             <div className="account-menu-email">{user.email}</div>
+            {user.platform_admin && (
+              <a role="menuitem" className="account-menu-item" href="/admin">{locale === "zh" ? "平台管理" : "Platform admin"}</a>
+            )}
             <button
               role="menuitem"
               className="account-menu-item"

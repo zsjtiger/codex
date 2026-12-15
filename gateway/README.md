@@ -3,6 +3,8 @@
 Rust + axum backend for the cloud Codex web app. It is the control plane between the
 browser and per-session `codex app-server` processes (see `../codex-rs/app-server`).
 
+[平台管理后台与首次授权](docs/admin.md)
+
 ## Status
 
 - REST control plane under `/api/v1`: accounts and sessions, workspaces, members,

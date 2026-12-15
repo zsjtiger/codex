@@ -34,7 +34,7 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<CurrentUser, Api
         "SELECT u.id, u.email, u.display_name, s.id
          FROM sessions s
          JOIN users u ON u.id = s.user_id
-         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()",
+         WHERE NOT u.disabled AND s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()",
     )
     .bind(hash_token(token))
     .fetch_optional(pool)
@@ -64,4 +64,10 @@ impl FromRequestParts<AppState> for CurrentUser {
             .ok_or(ApiError::Unauthorized)?;
         authenticate(&state.pool, token).await
     }
+}
+
+pub async fn live_session(pool: &PgPool, user: &CurrentUser) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM sessions s JOIN users u ON u.id=s.user_id
+        WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND NOT u.disabled)")
+        .bind(user.session_id).bind(user.id).fetch_one(pool).await?)
 }

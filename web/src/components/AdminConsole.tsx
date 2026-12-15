@@ -1,0 +1,451 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "../api/client";
+import type { User } from "../api/types";
+import { useI18n } from "../i18n";
+import { SparkIcon } from "./icons";
+import "./admin.css";
+
+type Account = User & {
+  username: string | null;
+  disabled: boolean;
+  turns_per_minute: number | null;
+  sessions: number;
+  input: number;
+  output: number;
+};
+type Report = {
+  total: number;
+  disabled: number;
+  workspaces: number;
+  tokens: number;
+  default_limit: number;
+  matched: number;
+  users: Account[];
+};
+type Action = "disable" | "enable" | "revoke" | "set_limit" | "reset_limit";
+type Entry = {
+  id: number;
+  actor: string;
+  target: string;
+  time: string;
+  action: Action;
+  details: { before: number | null; after: number | null };
+};
+
+export function AdminConsole({
+  user,
+  onSignOut,
+}: {
+  user: User;
+  onSignOut: () => void;
+}) {
+  const { locale } = useI18n();
+  const tr = (zh: string, en: string) => (locale === "zh" ? zh : en);
+  const labels: Record<Action, string> = {
+    disable: tr("禁用账号", "Disable account"),
+    enable: tr("恢复账号", "Enable account"),
+    revoke: tr("撤销所有会话", "Revoke sessions"),
+    set_limit: tr("设置限额", "Set limit"),
+    reset_limit: tr("恢复默认", "Reset limit"),
+  };
+  const [report, setReport] = useState<Report>();
+  const [audit, setAudit] = useState<Entry[]>([]);
+  const [history, setHistory] = useState(false);
+  const [text, setText] = useState("");
+  const [query, setQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [revision, refresh] = useState(0);
+  const [target, setTarget] = useState<Account>();
+  const [limit, setLimit] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const fallback = tr("默认", "Default");
+
+  useEffect(() => {
+    if (!user.platform_admin) return;
+    let active = true;
+    setLoading(true);
+    setError("");
+    const request = history
+      ? api<Entry[]>("GET", "/admin/audit").then((rows) => {
+          if (active) setAudit(rows);
+        })
+      : api<Report>(
+          "GET",
+          `/admin/users?q=${encodeURIComponent(query)}&offset=${offset}`,
+        ).then((data) => {
+          if (active) setReport(data);
+        });
+    request
+      .catch((err) => {
+        if (active) {
+          setError(err.message);
+          setAudit([]);
+          setReport(undefined);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user.platform_admin, history, query, offset, revision]);
+
+  useEffect(() => {
+    if (target) dialog.current?.showModal();
+  }, [target]);
+
+  async function change(action: Action) {
+    if (!target || saving) return;
+    if (
+      (action === "disable" || action === "revoke") &&
+      !window.confirm(
+        `${labels[action]} · ${target.email}\n${tr("所有登录会话将失效。已运行的任务会继续。", "All sessions will expire. Running jobs will continue.")}`,
+      )
+    )
+      return;
+    setSaving(true);
+    setError("");
+    try {
+      await api(
+        "PATCH",
+        `/admin/users/${target.id}`,
+        action === "set_limit" ? { action, limit: Number(limit) } : { action },
+      );
+      setNotice(`${target.email} · ${labels[action]} ✓`);
+      dialog.current?.close();
+      refresh((v) => v + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <main className="ba-admin">
+      <div className="ba-wrap">
+        <header>
+          <a href="/">
+            <SparkIcon /> Baize
+          </a>
+          <span>{user.email}</span>
+          <button onClick={onSignOut}>{tr("退出登录", "Sign out")}</button>
+        </header>
+        {!user.platform_admin ? (
+          <section>
+            <h1>
+              {tr(
+                "需要平台管理员权限",
+                "Platform administrator access required",
+              )}
+            </h1>
+            <a href="/">{tr("返回工作空间", "Back to workspace")}</a>
+          </section>
+        ) : (
+          <>
+            <div className="ba-row">
+              <h1>{tr("平台管理", "Platform admin")}</h1>
+              <button disabled={loading} onClick={() => refresh((v) => v + 1)}>
+                ↻ {tr("刷新", "Refresh")}
+              </button>
+            </div>
+            {report && !history && (
+              <div className="ba-stats">
+                {[
+                  [tr("用户总数", "Users"), report.total],
+                  [tr("已禁用", "Disabled"), report.disabled],
+                  [tr("工作空间", "Workspaces"), report.workspaces],
+                  [tr("近 30 天 Token", "Tokens · 30 days"), report.tokens],
+                ].map(([key, value]) => (
+                  <div key={key}>
+                    {key}
+                    <strong>{value.toLocaleString()}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+            <nav>
+              {[
+                tr("用户与限额", "Users & limits"),
+                tr("操作记录", "Audit log"),
+              ].map((name, i) => (
+                <button
+                  key={name}
+                  aria-pressed={history === Boolean(i)}
+                  onClick={() => {
+                    setHistory(Boolean(i));
+                    setNotice("");
+                  }}
+                >
+                  {name}
+                </button>
+              ))}
+            </nav>
+            {!history && (
+              <form
+                className="ba-row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setOffset(0);
+                  setQuery(text.trim());
+                  refresh((v) => v + 1);
+                  setNotice("");
+                }}
+              >
+                <input
+                  type="search"
+                  aria-label={tr("搜索用户", "Search users")}
+                  placeholder={tr(
+                    "姓名、用户名或邮箱",
+                    "Name, username or email",
+                  )}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                />
+                <button className="ba-solid">{tr("搜索", "Search")}</button>
+                {report && (
+                  <span>
+                    {tr("默认每分钟对话轮次", "Default turns/min")} ·{" "}
+                    {report.default_limit}
+                  </span>
+                )}
+              </form>
+            )}
+            {notice && <p role="status">{notice}</p>}
+            {error && !target && <p role="alert">{error}</p>}
+            {loading ? (
+              <p>{tr("加载中…", "Loading…")}</p>
+            ) : history ? (
+              <>
+                <p>
+                  {tr(
+                    "最近 100 条管理操作",
+                    "Latest 100 administrative actions",
+                  )}
+                </p>
+                <div className="ba-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        {[
+                          tr("时间", "Time"),
+                          tr("管理员", "Admin"),
+                          tr("用户", "User"),
+                          tr("操作", "Action"),
+                        ].map((s) => (
+                          <th key={s}>{s}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {audit.map((row) => (
+                        <tr key={row.id}>
+                          <td>{new Date(row.time).toLocaleString()}</td>
+                          <td>{row.actor}</td>
+                          <td>{row.target}</td>
+                          <td>
+                            {labels[row.action]}{" "}
+                            {row.action.endsWith("limit") && (
+                              <span>
+                                {row.details.before ?? fallback} →{" "}
+                                {row.details.after ?? fallback}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {!audit.length && (
+                    <p>{tr("暂无操作记录", "No actions yet")}</p>
+                  )}
+                </div>
+              </>
+            ) : (
+              report && (
+                <>
+                  <div className="ba-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          {[
+                            tr("用户", "User"),
+                            tr("状态", "Status"),
+                            tr("有效会话", "Sessions"),
+                            tr("轮次 / 分钟", "Turns/min"),
+                            tr(
+                              "输入 / 输出 Token · 30 天",
+                              "Input / output tokens · 30 days",
+                            ),
+                            tr("操作", "Action"),
+                          ].map((s) => (
+                            <th key={s}>{s}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.users.map((u) => (
+                          <tr key={u.id}>
+                            <td>
+                              <b>{u.display_name}</b>{" "}
+                              {u.username && <small>@{u.username}</small>}
+                              <small className="ba-email">{u.email}</small>
+                            </td>
+                            <td>
+                              <span className={u.disabled ? "ba-off" : "ba-on"}>
+                                {u.disabled
+                                  ? tr("已禁用", "Disabled")
+                                  : tr("正常", "Active")}
+                              </span>
+                            </td>
+                            <td>{u.sessions}</td>
+                            <td>{u.turns_per_minute ?? fallback}</td>
+                            <td>
+                              {u.input.toLocaleString()} /{" "}
+                              {u.output.toLocaleString()}
+                            </td>
+                            <td>
+                              {u.platform_admin ? (
+                                tr("平台管理员", "Admin")
+                              ) : (
+                                <button
+                                  onClick={() => {
+                                    setTarget(u);
+                                    setLimit(
+                                      String(
+                                        u.turns_per_minute ??
+                                          report.default_limit,
+                                      ),
+                                    );
+                                    setError("");
+                                    setNotice("");
+                                  }}
+                                >
+                                  {tr("管理", "Manage")}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {!report.users.length && (
+                      <p>{tr("没有匹配的用户", "No matching users")}</p>
+                    )}
+                  </div>
+                  <footer>
+                    <span>
+                      {report.matched} {tr("个账号", "accounts")} ·{" "}
+                      {Math.floor(offset / 20) + 1} /{" "}
+                      {Math.max(1, Math.ceil(report.matched / 20))}
+                    </span>
+                    <button
+                      disabled={!offset}
+                      onClick={() => setOffset(offset - 20)}
+                    >
+                      {tr("上一页", "Previous")}
+                    </button>
+                    <button
+                      disabled={offset + 20 >= report.matched}
+                      onClick={() => setOffset(offset + 20)}
+                    >
+                      {tr("下一页", "Next")}
+                    </button>
+                  </footer>
+                </>
+              )
+            )}
+            <dialog
+              ref={dialog}
+              aria-labelledby="account-heading"
+              onCancel={(e) => {
+                if (saving) e.preventDefault();
+              }}
+              onClose={() => {
+                setTarget(undefined);
+                setError("");
+              }}
+            >
+              {target && (
+                <>
+                  <div className="ba-row">
+                    <h2 id="account-heading">{target.display_name}</h2>
+                    <button
+                      disabled={saving}
+                      onClick={() => dialog.current?.close()}
+                    >
+                      {tr("关闭", "Close")}
+                    </button>
+                  </div>
+                  <p>{target.email}</p>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void change("set_limit");
+                    }}
+                  >
+                    <label>
+                      {tr(
+                        "每分钟最多提交的对话轮次",
+                        "Maximum turns per minute",
+                      )}
+                      <input
+                        type="number"
+                        required
+                        min={0}
+                        max={10000}
+                        value={limit}
+                        onChange={(e) => setLimit(e.target.value)}
+                      />
+                    </label>
+                    <p>
+                      {tr(
+                        "设为 0 可暂停新轮次，不影响现有任务。",
+                        "Zero blocks new turns without stopping existing jobs.",
+                      )}
+                    </p>
+                    <div className="ba-row">
+                      <button className="ba-solid" disabled={saving}>
+                        {tr("保存限额", "Save limit")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => change("reset_limit")}
+                      >
+                        {labels.reset_limit}
+                      </button>
+                    </div>
+                  </form>
+                  <footer>
+                    <button
+                      disabled={saving || !target.sessions}
+                      onClick={() => change("revoke")}
+                    >
+                      {labels.revoke}
+                    </button>
+                    <button
+                      className="ba-danger"
+                      disabled={saving}
+                      onClick={() =>
+                        change(target.disabled ? "enable" : "disable")
+                      }
+                    >
+                      {target.disabled ? labels.enable : labels.disable}
+                    </button>
+                  </footer>
+                  {error && <p role="alert">{error}</p>}
+                </>
+              )}
+            </dialog>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}

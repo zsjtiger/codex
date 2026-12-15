@@ -1,44 +1,32 @@
-//! Sliding-window rate limiter keyed by user.
-
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Mutex,
-    time::{Duration, Instant},
-};
-
+//! One sliding window per user, shared by gateways using the same database.
+use crate::{error::ApiError, state::AppState};
 use uuid::Uuid;
 
-pub struct SlidingWindow {
-    limit: usize,
-    window: Duration,
-    hits: Mutex<HashMap<Uuid, VecDeque<Instant>>>,
-}
-
-impl SlidingWindow {
-    pub fn new(limit: usize, window: Duration) -> Self {
-        Self {
-            limit,
-            window,
-            hits: Mutex::default(),
-        }
-    }
-
-    /// Records a hit for `key` and returns whether it is within the limit.
-    pub fn allow(&self, key: Uuid) -> bool {
-        let now = Instant::now();
-        let mut hits = self.hits.lock().expect("rate limit lock poisoned");
-        let queue = hits.entry(key).or_default();
-        while queue
-            .front()
-            .is_some_and(|at| now.duration_since(*at) >= self.window)
-        {
-            queue.pop_front();
-        }
-        if queue.len() >= self.limit {
-            false
-        } else {
-            queue.push_back(now);
-            true
-        }
-    }
+pub async fn allow(state: &AppState, user: Uuid) -> Result<bool, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    // Serialize admissions and policy changes for this account, even on the first hit.
+    let limit: Option<i32> = sqlx::query_scalar(
+        "SELECT turns_per_minute FROM users WHERE id = $1 AND NOT disabled FOR UPDATE",
+    )
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::Forbidden)?;
+    let limit = limit.map_or(state.turns_per_minute, |n| n as usize);
+    let result = sqlx::query(
+        "WITH recent AS (
+            SELECT ARRAY(SELECT hit FROM user_turn_windows, unnest(hits) AS hit
+                         WHERE user_id = $1 AND hit > statement_timestamp() - interval '60 seconds') AS active
+         )
+         INSERT INTO user_turn_windows(user_id, hits)
+         SELECT $1, array_append(active, statement_timestamp()) FROM recent
+         WHERE cardinality(active) < $2::bigint
+         ON CONFLICT (user_id) DO UPDATE SET hits = excluded.hits",
+    )
+    .bind(user)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(result.rows_affected() == 1)
 }

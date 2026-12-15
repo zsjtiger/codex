@@ -1,6 +1,7 @@
 // Shapes returned by the gateway's /api/v1 routes.
 
 export interface User {
+  platform_admin?: boolean;
   id: string;
   email: string;
   display_name: string;

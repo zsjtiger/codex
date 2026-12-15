@@ -1,0 +1,154 @@
+//! Platform administration is independent of workspace membership.
+use crate::{auth::CurrentUser, error::ApiError, state::AppState};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::{get, patch},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/admin/users", get(users))
+        .route("/admin/users/{id}", patch(change))
+        .route("/admin/audit", get(audit))
+}
+
+pub(super) async fn is_admin(state: &AppState, user: &CurrentUser) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM users u JOIN sessions s ON s.user_id=u.id
+        WHERE u.id=$1 AND u.platform_admin AND NOT u.disabled AND s.id=$2
+        AND s.password_verified AND s.revoked_at IS NULL AND s.expires_at>now())",
+    )
+    .bind(user.id)
+    .bind(user.session_id)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
+struct Admin(Uuid);
+impl axum::extract::FromRequestParts<AppState> for Admin {
+    type Rejection = ApiError;
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, ApiError> {
+        let user = CurrentUser::from_request_parts(parts, state).await?;
+        if !is_admin(state, &user).await? {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(Self(user.id))
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Filter {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    offset: u32,
+}
+
+async fn users(
+    State(state): State<AppState>,
+    _: Admin,
+    Query(f): Query<Filter>,
+) -> Result<Json<Value>, ApiError> {
+    if f.q.len() > 320 {
+        return Err(ApiError::BadRequest("Search too long".into()));
+    }
+    let data:Value=sqlx::query_scalar(
+        "WITH matches AS (
+            SELECT id, username, display_name, email, platform_admin, disabled, turns_per_minute, created_at
+            FROM users WHERE $1='' OR strpos(lower(concat_ws(' ',username,email,display_name)),lower($1))>0
+         ), page AS (SELECT * FROM matches ORDER BY created_at DESC,id LIMIT 20 OFFSET $2),
+         usage AS (
+            SELECT user_id, sum(input_tokens) AS input, sum(output_tokens) AS output
+            FROM usage_records WHERE recorded_at >= now()-interval '30 days' GROUP BY user_id
+         )
+         SELECT jsonb_build_object(
+            'total',(SELECT count(*) FROM users),
+            'disabled',(SELECT count(*) FROM users WHERE disabled),
+            'workspaces',(SELECT count(*) FROM workspaces),
+            'tokens',(SELECT coalesce(sum(input+output),0) FROM usage),
+            'matched',(SELECT count(*) FROM matches),
+            'users',coalesce((SELECT jsonb_agg(to_jsonb(p) || jsonb_build_object(
+                'input',coalesce(u.input,0),'output',coalesce(u.output,0),
+                'sessions',(SELECT count(*) FROM sessions WHERE user_id=p.id AND revoked_at IS NULL AND expires_at>now()))
+                ORDER BY p.created_at DESC,p.id)
+                FROM page p LEFT JOIN usage u ON u.user_id=p.id),'[]'::jsonb))")
+        .bind(f.q.trim()).bind(i64::from(f.offset)).fetch_one(&state.pool).await?;
+    let mut data = data;
+    data["default_limit"] = json!(state.turns_per_minute);
+    Ok(Json(data))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Change {
+    Disable,
+    Enable,
+    Revoke,
+    SetLimit { limit: i32 },
+    ResetLimit,
+}
+
+async fn change(
+    State(state): State<AppState>,
+    Admin(actor): Admin,
+    Path(target): Path<Uuid>,
+    Json(change): Json<Change>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    let (admin, disabled, old_limit): (bool, bool, Option<i32>) = sqlx::query_as(
+        "SELECT platform_admin,disabled,turns_per_minute FROM users WHERE id=$1 FOR UPDATE",
+    )
+    .bind(target)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    if admin || actor == target {
+        return Err(ApiError::Forbidden);
+    }
+    let (action, new_disabled, new_limit) = match change {
+        Change::Disable => ("disable", true, old_limit),
+        Change::Enable => ("enable", false, old_limit),
+        Change::Revoke => ("revoke", disabled, old_limit),
+        Change::SetLimit { limit } if (0..=10000).contains(&limit) => {
+            ("set_limit", disabled, Some(limit))
+        }
+        Change::SetLimit { .. } => {
+            return Err(ApiError::BadRequest("Limit must be 0–10000".into()));
+        }
+        Change::ResetLimit => ("reset_limit", disabled, None),
+    };
+    sqlx::query("UPDATE users SET disabled=$2,turns_per_minute=$3,updated_at=now() WHERE id=$1")
+        .bind(target)
+        .bind(new_disabled)
+        .bind(new_limit)
+        .execute(&mut *tx)
+        .await?;
+    if matches!(action, "disable" | "revoke") {
+        sqlx::query("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL")
+            .bind(target)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO platform_audit(actor_id,target_id,action,details) VALUES($1,$2,$3,$4)")
+        .bind(actor).bind(target).bind(action)
+        .bind(json!({"before":old_limit,"after":new_limit,"was_disabled":disabled,"disabled":new_disabled}))
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn audit(State(state): State<AppState>, _: Admin) -> Result<Json<Vec<Value>>, ApiError> {
+    let rows=sqlx::query_scalar("SELECT jsonb_build_object('id',a.id,'actor',u.email,'target',t.email,
+        'action',a.action,'details',a.details,'time',a.created_at) FROM platform_audit a
+        JOIN users u ON u.id=a.actor_id JOIN users t ON t.id=a.target_id ORDER BY a.id DESC LIMIT 100")
+        .fetch_all(&state.pool).await?;
+    Ok(Json(rows))
+}

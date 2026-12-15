@@ -1,3 +1,4 @@
+import { AdminConsole } from "./components/AdminConsole";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invites as invitesApi, plugins as pluginApi, projects as projectApi } from "./api/resources";
 import type { Artifact, Project, ScheduledTask } from "./api/types";
@@ -136,6 +137,9 @@ export function App() {
   if (isDesktopApp() && !gatewayBase()) return <GatewaySetup />;
   if (codex.checking) return <div className="loading">{tx("Loading…")}</div>;
   if (!codex.user || !workspaceId) return <SignIn onSignIn={codex.signIn} onRegister={codex.register} />;
+  if (/^\/admin\/?$/.test(window.location.pathname)) {
+    return <AdminConsole key={codex.user.id} user={codex.user} onSignOut={() => void codex.signOut()} />;
+  }
 
   const error = notice ?? codex.error;
   const dismiss = () => {

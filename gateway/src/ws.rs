@@ -75,6 +75,9 @@ pub async fn ws_handler(
         .tickets
         .redeem(&ticket)
         .ok_or(ApiError::Unauthorized)?;
+    if !crate::auth::live_session(&state.pool, &user).await? {
+        return Err(ApiError::Unauthorized);
+    }
     Ok(ws
         .on_upgrade(move |socket| session(socket, state, user))
         .into_response())
@@ -86,8 +89,14 @@ async fn session(socket: WebSocket, state: AppState, user: CurrentUser) {
     let mut subscriptions: Vec<Subscription> = Vec::new();
     let mut workspaces: Vec<(Uuid, u64)> = Vec::new();
 
+    let mut recheck = tokio::time::interval(std::time::Duration::from_secs(10));
     loop {
         tokio::select! {
+            _ = recheck.tick() => {
+                if !crate::auth::live_session(&state.pool, &user).await.unwrap_or(false) {
+                    break;
+                }
+            }
             incoming = stream.next() => {
                 let Some(Ok(message)) = incoming else {
                     break;

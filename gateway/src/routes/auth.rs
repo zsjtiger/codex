@@ -104,7 +104,7 @@ async fn create_session(
     .bind(&display_name)
     .fetch_one(&state.pool)
     .await?;
-    start_session(&state, user).await
+    start_session(&state, user, false).await
 }
 
 async fn sign_in_with_password(
@@ -133,7 +133,7 @@ async fn sign_in_with_password(
     };
     let password_ok = password::verify(password, stored_hash.as_deref());
     match user {
-        Some(user) if password_ok => start_session(state, user).await,
+        Some(user) if password_ok => start_session(state, user, true).await,
         _ => Err(ApiError::Unauthorized),
     }
 }
@@ -182,22 +182,29 @@ async fn register(
         }
         _ => err.into(),
     })?;
-    start_session(&state, user).await
+    start_session(&state, user, true).await
 }
 
 /// Issues a session token for a signed-in user.
 async fn start_session(
     state: &AppState,
     user: UserView,
+    password_verified: bool,
 ) -> Result<(StatusCode, Json<LoginResponse>), ApiError> {
     let token = new_token();
     let expires_at = Utc::now() + TimeDelta::days(SESSION_TTL_DAYS);
-    sqlx::query("INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)")
+    let inserted = sqlx::query("INSERT INTO sessions (user_id, token_hash, expires_at, password_verified)
+        SELECT id, $2, $3, $4 FROM users WHERE id=$1 AND NOT disabled
+        AND (NOT platform_admin OR $4) FOR UPDATE")
         .bind(user.id)
         .bind(hash_token(&token))
         .bind(expires_at)
+        .bind(password_verified)
         .execute(&state.pool)
         .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(ApiError::Unauthorized);
+    }
     Ok((
         StatusCode::CREATED,
         Json(LoginResponse {
@@ -220,10 +227,10 @@ async fn delete_session(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn me(user: CurrentUser) -> Json<UserView> {
-    Json(UserView {
-        id: user.id,
-        email: user.email,
-        display_name: user.display_name,
-    })
+async fn me(State(state): State<AppState>, user: CurrentUser) -> Result<Json<serde_json::Value>, ApiError> {
+    let admin = super::admin::is_admin(&state, &user).await?;
+    Ok(Json(serde_json::json!({
+        "id": user.id, "email": user.email, "display_name": user.display_name,
+        "platform_admin": admin,
+    })))
 }

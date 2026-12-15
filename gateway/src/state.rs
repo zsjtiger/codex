@@ -1,9 +1,8 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
 use sqlx::PgPool;
 
 use crate::{
-    ratelimit::SlidingWindow,
     runtime::{Runtime, RuntimeConfig},
     storage::ObjectStore,
     tickets::Tickets,
@@ -18,7 +17,7 @@ pub struct AppState {
     pub runtime: Arc<Runtime>,
     pub tickets: Arc<Tickets>,
     /// Caps how many turns one user can create per minute.
-    pub turn_limiter: Arc<SlidingWindow>,
+    pub turns_per_minute: usize,
     /// Where attachment bytes are stored, under the keys recorded in the database.
     pub storage: Arc<ObjectStore>,
     /// Clone locations, the git host and the token key for code sessions.
@@ -33,10 +32,7 @@ impl AppState {
             dev_login,
             runtime,
             tickets: Arc::default(),
-            turn_limiter: Arc::new(SlidingWindow::new(
-                DEFAULT_TURNS_PER_MINUTE,
-                Duration::from_secs(60),
-            )),
+            turns_per_minute: DEFAULT_TURNS_PER_MINUTE,
             storage: Arc::new(ObjectStore::local("storage")),
             code: Arc::new(crate::code::CodeConfig::default()),
         }
@@ -57,10 +53,7 @@ impl AppState {
     }
 
     pub fn with_turn_limit(mut self, turns_per_minute: usize) -> Self {
-        self.turn_limiter = Arc::new(SlidingWindow::new(
-            turns_per_minute,
-            Duration::from_secs(60),
-        ));
+        self.turns_per_minute = turns_per_minute;
         self
     }
 }

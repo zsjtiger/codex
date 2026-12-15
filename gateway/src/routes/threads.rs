@@ -331,7 +331,7 @@ async fn summarize(
         "请把下面的回答整理成一份结构清楚的文档：Markdown 格式，第一行是一级标题，只输出文档本身。\n\n---\n\n{source}"
     );
 
-    if !state.turn_limiter.allow(user.id) {
+    if !crate::ratelimit::allow(&state, user.id).await? {
         return Err(ApiError::TooManyRequests);
     }
     let mut tx = state.pool.begin().await?;
@@ -741,7 +741,7 @@ async fn create_turn(
             ));
         }
     }
-    if !state.turn_limiter.allow(user.id) {
+    if !crate::ratelimit::allow(&state, user.id).await? {
         return Err(ApiError::TooManyRequests);
     }
 
@@ -874,7 +874,7 @@ async fn enqueue_special(
     target: Option<String>,
     status: &str,
 ) -> Result<(StatusCode, Json<TurnView>), ApiError> {
-    if !state.turn_limiter.allow(user_id) {
+    if !crate::ratelimit::allow(state, user_id).await? {
         return Err(ApiError::TooManyRequests);
     }
     let mut tx = state.pool.begin().await?;
