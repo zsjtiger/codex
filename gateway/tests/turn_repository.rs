@@ -33,7 +33,12 @@ async fn only_committed_turns_can_be_claimed(pool: PgPool) {
     };
     let mut tx = pool.begin().await.unwrap();
     turns::insert(&mut tx, thread, row()).await.unwrap();
-    assert!(turns::claim_local(&pool, thread).await.unwrap().is_none());
+    assert!(
+        turns::claim_local(Uuid::new_v4(), &pool, thread)
+            .await
+            .unwrap()
+            .is_none()
+    );
     tx.rollback().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
@@ -41,10 +46,17 @@ async fn only_committed_turns_can_be_claimed(pool: PgPool) {
     assert_eq!(turn.seq, 1);
     tx.commit().await.unwrap();
     assert_eq!(
-        turns::claim_local(&pool, thread).await.unwrap(),
+        turns::claim_local(Uuid::new_v4(), &pool, thread)
+            .await
+            .unwrap(),
         Some((turn.id, false))
     );
-    assert!(turns::claim_local(&pool, thread).await.unwrap().is_none());
+    assert!(
+        turns::claim_local(Uuid::new_v4(), &pool, thread)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let loaded = turns::load_for_execution(&pool, turn.id).await.unwrap();
     assert_eq!(loaded.thread_id, thread);

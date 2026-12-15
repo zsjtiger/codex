@@ -139,19 +139,21 @@ pub async fn load_for_execution(
 
 /// Claim the oldest local turn while respecting pause and cancellation.
 pub async fn claim_local(
+    owner: Uuid,
     pool: &sqlx::PgPool,
     thread_id: Uuid,
 ) -> Result<Option<(Uuid, bool)>, sqlx::Error> {
     sqlx::query_as(
-            "UPDATE turns t SET dispatch_started_at=clock_timestamp()
+            "UPDATE turns t SET dispatch_started_at=clock_timestamp(),
+               gateway_id=$2,lease_until=clock_timestamp()+interval '90 seconds'
              FROM threads th LEFT JOIN environments e ON e.id=th.environment_id
              WHERE th.id=$1 AND t.thread_id=th.id AND t.status='queued'
                AND t.dispatch_started_at IS NULL AND NOT coalesce(e.dispatch_paused,false)
                AND e.endpoint IS DISTINCT FROM 'worker://pool'
-               AND t.id=(SELECT id FROM turns WHERE thread_id=$1 AND status='queued' ORDER BY seq LIMIT 1)
+               AND t.id=(SELECT id FROM turns WHERE thread_id=$1 AND status IN ('queued','running') ORDER BY seq LIMIT 1)
              RETURNING t.id,coalesce(e.turn_read_only,false)",
         )
-        .bind(thread_id)
+        .bind(thread_id).bind(owner)
         .fetch_optional(pool)
         .await
 }

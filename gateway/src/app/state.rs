@@ -12,6 +12,8 @@ pub const DEFAULT_TURNS_PER_MINUTE: usize = 60;
 
 #[derive(Clone)]
 pub struct AppState {
+    /// Fresh on process startup and shared by every clone.
+    pub gateway_id: uuid::Uuid,
     pub pool: PgPool,
     pub dev_login: bool,
     pub runtime: Arc<Runtime>,
@@ -28,6 +30,7 @@ impl AppState {
     pub fn new(pool: PgPool, dev_login: bool, runtime_config: RuntimeConfig) -> Self {
         let runtime = Runtime::new(pool.clone(), runtime_config);
         Self {
+            gateway_id: uuid::Uuid::new_v4(),
             pool,
             dev_login,
             runtime,

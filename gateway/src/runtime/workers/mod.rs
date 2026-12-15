@@ -21,6 +21,7 @@ use uuid::Uuid;
 pub const POOL: &str = "worker://pool";
 type Key = (Uuid, String);
 struct Slot {
+    session: Uuid,
     connection: Option<Arc<RpcConnection>>,
     job: Option<Uuid>,
 }
@@ -91,10 +92,54 @@ pub async fn connect(
     if isolated != private {
         return Err(ApiError::BadRequest("sandbox mode mismatch".into()));
     }
-    if private {
-        return Ok(ws.on_upgrade(move |socket| serve_private(state, (env, name), hash, socket)));
+    Ok(ws.on_upgrade(move |socket| supervise(state, (env, name), hash, private, socket)))
+}
+
+// The transport checks ping/pong. Only a live, authenticated session can
+// hold this named slot across gateways, including while a sandbox starts.
+async fn supervise(state: AppState, key: Key, hash: String, private: bool, socket: WebSocket) {
+    let session = Uuid::new_v4();
+    match sessions::register(&state.pool, &key, state.gateway_id, session).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!(%error,"worker registration failed");
+            return;
+        }
     }
-    Ok(ws.on_upgrade(move |socket| serve(state, (env, name), hash, socket)))
+    let serve_slot = async {
+        if private {
+            serve_private(state.clone(), key.clone(), hash, socket, session).await
+        } else {
+            serve(state.clone(), key.clone(), hash, socket, session).await
+        }
+    };
+    let monitor = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            if !matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(15),
+                    sessions::heartbeat(&state.pool, &key, session)
+                )
+                .await,
+                Ok(Ok(true))
+            ) {
+                tracing::warn!(%session,"worker slot lease lost");
+                break;
+            }
+        }
+    };
+    tokio::select! {_=serve_slot=>{},_=monitor=>{}}
+    {
+        let mut slots = state.runtime.workers.0.lock().unwrap();
+        if slots.get(&key).is_some_and(|slot| slot.session == session) {
+            slots.remove(&key);
+        }
+    }
+    if let Err(error) = sessions::release(&state.pool, &key, session).await {
+        tracing::warn!(%error,"worker slot release failed");
+    }
 }
 
 // The worker sends a ping every 10s. A silent or blocked transport expires.
@@ -134,7 +179,13 @@ async fn bridge(
 }
 
 // An idle private slot has a control socket but no running container.
-async fn serve_private(state: AppState, key: Key, hash: String, mut socket: WebSocket) {
+async fn serve_private(
+    state: AppState,
+    key: Key,
+    hash: String,
+    mut socket: WebSocket,
+    session: Uuid,
+) {
     let registry = &state.runtime.workers;
     {
         let mut slots = registry.0.lock().unwrap();
@@ -144,6 +195,7 @@ async fn serve_private(state: AppState, key: Key, hash: String, mut socket: WebS
         slots.insert(
             key.clone(),
             Slot {
+                session,
                 connection: None,
                 job: None,
             },
@@ -151,7 +203,7 @@ async fn serve_private(state: AppState, key: Key, hash: String, mut socket: WebS
     }
     let mut last = tokio::time::Instant::now();
     loop {
-        match claim(&state.pool, &key, &hash).await {
+        match claim(&state.pool, &key, &hash, session).await {
             Err(_) => break,
             Ok(Some((id, read_only))) => {
                 registry.0.lock().unwrap().get_mut(&key).unwrap().job = Some(id);
@@ -161,7 +213,7 @@ async fn serve_private(state: AppState, key: Key, hash: String, mut socket: WebS
                 };
                 if !done {
                     if let Err(e) = executor::mark_failed(
-                        &state.pool,
+                        &state,
                         id,
                         "isolated sandbox unavailable or owner mismatch; execution not replayed",
                     )
@@ -188,7 +240,6 @@ async fn serve_private(state: AppState, key: Key, hash: String, mut socket: WebS
             break;
         }
     }
-    registry.0.lock().unwrap().remove(&key);
 }
 
 async fn private_turn(
@@ -261,7 +312,7 @@ async fn private_turn(
     done
 }
 
-async fn serve(state: AppState, key: Key, hash: String, mut socket: WebSocket) {
+async fn serve(state: AppState, key: Key, hash: String, mut socket: WebSocket, session: Uuid) {
     let (tx, rx) = mpsc::channel(256);
     let (input, frames) = mpsc::channel(4096);
     let stream = Box::pin(futures_util::stream::unfold(frames, |mut rx| async move {
@@ -285,6 +336,7 @@ async fn serve(state: AppState, key: Key, hash: String, mut socket: WebSocket) {
         slots.insert(
             key.clone(),
             Slot {
+                session,
                 connection: Some(conn.clone()),
                 job: None,
             },
@@ -298,7 +350,7 @@ async fn serve(state: AppState, key: Key, hash: String, mut socket: WebSocket) {
     ));
     // Never cancel a SQL claim mid-commit: finish it, then fence the disconnected slot.
     loop {
-        let claim = claim(&state.pool, &key, &hash).await;
+        let claim = claim(&state.pool, &key, &hash, session).await;
         let Ok(job) = claim else {
             break;
         };
@@ -312,7 +364,7 @@ async fn serve(state: AppState, key: Key, hash: String, mut socket: WebSocket) {
             };
             if !done {
                 if let Err(e) = executor::mark_failed(
-                    &state.pool,
+                    &state,
                     id,
                     "worker disconnected or revoked; execution not replayed",
                 )
@@ -330,7 +382,6 @@ async fn serve(state: AppState, key: Key, hash: String, mut socket: WebSocket) {
             }
         }
     }
-    registry.0.lock().unwrap().remove(&key);
 }
 
 async fn authorized_until_revoked(state: &AppState, env: Uuid, hash: &str) {
@@ -349,7 +400,7 @@ async fn authorized_until_revoked(state: &AppState, env: Uuid, hash: &str) {
     }
 }
 
-use crate::repositories::workers::claim;
+use crate::repositories::workers::{self as sessions, claim};
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,28 +431,69 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let (one, two) = tokio::join!(claim(&state.pool, &a, "hash"), claim(&state.pool, &b, "hash"));
+        let session = Uuid::new_v4();
+        for key in [&a, &b] {
+            assert!(
+                sessions::register(&pool, key, state.gateway_id, session)
+                    .await
+                    .unwrap()
+            );
+        }
+        let (one, two) = tokio::join!(
+            claim(&state.pool, &a, "hash", session),
+            claim(&state.pool, &b, "hash", session)
+        );
         let (one, two) = (one.unwrap(), two.unwrap());
         assert_ne!(one.is_some(), two.is_some());
         let (owner, other) = if one.is_some() { (&a, &b) } else { (&b, &a) };
-        assert!(claim(&state.pool, owner, "hash").await.unwrap().is_none());
+        assert!(
+            claim(&state.pool, owner, "hash", session)
+                .await
+                .unwrap()
+                .is_none()
+        );
         sqlx::query("UPDATE turns SET status='completed' WHERE seq=1")
             .execute(&pool)
             .await
             .unwrap();
-        assert!(claim(&state.pool, other, "hash").await.unwrap().is_none());
+        assert!(
+            claim(&state.pool, other, "hash", session)
+                .await
+                .unwrap()
+                .is_none()
+        );
         sqlx::query("UPDATE environments SET dispatch_paused=true")
             .execute(&pool)
             .await
             .unwrap();
-        assert!(claim(&state.pool, owner, "hash").await.unwrap().is_none());
+        assert!(
+            claim(&state.pool, owner, "hash", session)
+                .await
+                .unwrap()
+                .is_none()
+        );
         sqlx::query("UPDATE environments SET dispatch_paused=false")
             .execute(&pool)
             .await
             .unwrap();
-        assert!(claim(&state.pool, owner, "hash").await.unwrap().is_some());
+        assert!(
+            claim(&state.pool, owner, "hash", session)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(executor::recover(&state).await.unwrap(), 0);
+        sqlx::query("UPDATE turns SET lease_until=now()-interval '1 second' WHERE seq=2")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert_eq!(executor::recover(&state).await.unwrap(), 1);
-        assert!(claim(&state.pool, owner, "hash").await.unwrap().is_none());
+        assert!(
+            claim(&state.pool, owner, "hash", session)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -426,7 +518,18 @@ mod tests {
         }
         let a = (env, "one".into());
         let b = (env, "two".into());
-        let (one, two) = tokio::join!(claim(&state.pool, &a, "hash"), claim(&state.pool, &b, "hash"));
+        let session = Uuid::new_v4();
+        for key in [&a, &b] {
+            assert!(
+                sessions::register(&pool, key, state.gateway_id, session)
+                    .await
+                    .unwrap()
+            );
+        }
+        let (one, two) = tokio::join!(
+            claim(&state.pool, &a, "hash", session),
+            claim(&state.pool, &b, "hash", session)
+        );
         assert_ne!(one.unwrap().is_some(), two.unwrap().is_some());
         sqlx::query("UPDATE turns SET status='completed',completed_at=now() WHERE executor_name IS NOT NULL").execute(&pool).await.unwrap();
         sqlx::query("DELETE FROM turns WHERE status='completed'")
@@ -445,12 +548,22 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(claim(&state.pool, &a, "hash").await.unwrap().is_none());
+        assert!(
+            claim(&state.pool, &a, "hash", session)
+                .await
+                .unwrap()
+                .is_none()
+        );
         sqlx::query("UPDATE users SET daily_sandbox_seconds=60 WHERE id=$1")
             .bind(user)
             .execute(&pool)
             .await
             .unwrap();
-        assert!(claim(&state.pool, &a, "hash").await.unwrap().is_some());
+        assert!(
+            claim(&state.pool, &a, "hash", session)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }

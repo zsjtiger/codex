@@ -15,6 +15,7 @@ pub mod native_skills;
 pub mod outputs;
 pub mod rpc;
 pub mod scheduler;
+mod sandbox;
 pub use scheduler as schedule;
 
 use std::{

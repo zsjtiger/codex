@@ -746,6 +746,15 @@ async fn pool_requires_dedicated_credentials_and_never_falls_back(pool: PgPool) 
     assert_eq!(assignment["thread"], thread["id"]);
     assert!(job["created_by"].is_string());
     assert_eq!(assignment["owner"], job["created_by"]);
+    // The second gateway has no local worker connection, but sees the active slot.
+    let peer = AppState::new(pool.clone(), false, RuntimeConfig::default());
+    assert_eq!(codex_gateway::runtime::executor::recover(&peer).await.unwrap(), 0);
+    let (_, rows) = call(&peer, "GET", list, &admin, None).await;
+    let remote = rows.as_array().unwrap().iter().find(|row| row["id"] == pool_id).unwrap();
+    assert_eq!(remote["connected"], true);
+    assert_eq!(remote["slots"][0]["name"], "node-1");
+    assert_eq!(remote["slots"][0]["job"], job["id"]);
+    assert_eq!(remote["slots"][0]["gateway_id"], state.gateway_id.to_string());
     let mut started = false;
     for _ in 0..8 {
         let msg = tokio::time::timeout(std::time::Duration::from_secs(4), socket.next())

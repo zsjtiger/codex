@@ -209,7 +209,18 @@ async fn turns_on_one_thread_run_one_at_a_time(pool: PgPool) {
     let (_, thread_id) = setup(&state, &token, Some(&mock.url)).await;
 
     post_turn(&state, &token, &thread_id, "SLOW first").await;
-    post_turn(&state, &token, &thread_id, "SLOW second").await;
+    let peer = AppState::new(pool.clone(), true, RuntimeConfig::default());
+    // A second gateway must neither interrupt a live owner nor start the next turn early.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let running: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM turns WHERE status='running' AND gateway_id=$1)")
+                .bind(state.gateway_id).fetch_one(&pool).await.unwrap();
+            if running { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(dispatch::recover(&peer).await.unwrap(), 0);
+    post_turn(&peer, &token, &thread_id, "SLOW second").await;
     assert_eq!(
         wait_for_turn(&state, &token, &thread_id, 0).await["status"],
         "completed"

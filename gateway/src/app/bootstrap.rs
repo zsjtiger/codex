@@ -26,7 +26,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     state.runtime.spawn_reaper();
     crate::runtime::scheduler::spawn_scheduler(state.clone());
     let interrupted = executor::recover(&state).await?;
-    info!(interrupted, "recovered turns from a previous run");
+    executor::spawn_recovery(state.clone());
+    info!(interrupted, gateway_id=%state.gateway_id, "checked execution leases");
 
     let listener = TcpListener::bind(&config.addr).await?;
     info!(addr = %config.addr, dev_login = config.dev_login, local_runtime = config.codex_bin.is_some(), "gateway listening");

@@ -102,21 +102,29 @@ async fn runtimes(
     let rows=sqlx::query_scalar(
  "SELECT jsonb_build_object('id',e.id,'name',e.name,'workspace',w.name,'remote',e.endpoint IS NOT NULL,
  'isolated',e.private_sandboxes,'pool',coalesce(e.endpoint='worker://pool',false),'authorized',e.executor_hash IS NOT NULL,
- 'slots',coalesce($4::jsonb->(e.id::text),'[]'::jsonb),
- 'connected',e.id=ANY($1) OR ($4::jsonb ? e.id::text),'paused',e.dispatch_paused,'read_only',e.turn_read_only,
+ 'slots',coalesce(slots.items,'[]'::jsonb),
+ 'connected',e.id=ANY($1) OR slots.items IS NOT NULL,'paused',e.dispatch_paused,'read_only',e.turn_read_only,
  'running',jobs.running,'queued',jobs.queued,'monitor',m.environment_id IS NOT NULL,
  'seen',m.last_seen,'online',coalesce(m.last_seen>now()-interval '90 seconds',false),
  'cores',m.cores,'load',m.load_one,'total',m.memory_total_mb,'available',m.memory_available_mb,
  'disk',m.disk_free_mb,'reachable',m.service_reachable)
  FROM environments e JOIN workspaces w ON w.id=e.workspace_id
  LEFT JOIN worker_monitors m ON m.environment_id=e.id
+ LEFT JOIN LATERAL (
+ SELECT jsonb_agg(jsonb_build_object('name',s.name,'job',(
+   SELECT t.id FROM turns t JOIN threads th ON th.id=t.thread_id
+   WHERE th.environment_id=e.id AND t.executor_name=s.name AND t.gateway_id=s.gateway_id
+     AND t.status IN ('queued','running') AND t.lease_until>now() LIMIT 1
+ ),'gateway_id',s.gateway_id) ORDER BY s.name) items
+ FROM worker_sessions s WHERE s.environment_id=e.id AND s.lease_until>now()
+ ) slots ON true
  CROSS JOIN LATERAL (
  SELECT count(*) FILTER(WHERE t.status='queued') queued,count(*) FILTER(WHERE t.status='running') running
  FROM turns t JOIN threads th ON th.id=t.thread_id WHERE th.environment_id=e.id AND t.status IN ('queued','running')
  ) jobs
  WHERE NOT $2 OR m.environment_id IS NOT NULL OR e.endpoint='worker://pool'
  ORDER BY e.created_at DESC,e.id DESC LIMIT 31 OFFSET $3")
- .bind(connected).bind(filter.status=="workers").bind(i64::from(filter.offset)).bind(state.runtime.workers.snapshot()).fetch_all(&state.pool).await?;
+ .bind(connected).bind(filter.status=="workers").bind(i64::from(filter.offset)).fetch_all(&state.pool).await?;
     Ok(Json(rows))
 }
 

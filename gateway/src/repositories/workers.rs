@@ -3,8 +3,12 @@ pub async fn claim(
     pool: &sqlx::PgPool,
     key: &(Uuid, String),
     hash: &str,
+    session: Uuid,
 ) -> Result<Option<(Uuid, bool)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    let gateway:Uuid=sqlx::query_scalar("SELECT gateway_id FROM worker_sessions
+      WHERE environment_id=$1 AND name=$2 AND session_id=$3 AND lease_until>clock_timestamp() FOR SHARE")
+       .bind(key.0).bind(&key.1).bind(session).fetch_one(&mut *tx).await?;
     let (paused, read_only): (bool, bool) = sqlx::query_as(
         "SELECT dispatch_paused,turn_read_only FROM environments
          WHERE id=$1 AND executor_hash=$2 FOR SHARE",
@@ -55,11 +59,72 @@ pub async fn claim(
         .bind(&key.1)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE turns SET dispatch_started_at=now(),executor_name=$2 WHERE id=$1")
-        .bind(id)
-        .bind(&key.1)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE turns SET dispatch_started_at=now(),executor_name=$2,gateway_id=$3,
+        lease_until=clock_timestamp()+interval '90 seconds' WHERE id=$1",
+    )
+    .bind(id)
+    .bind(&key.1)
+    .bind(gateway)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Some((id, read_only)))
+}
+
+pub async fn register(
+    pool: &sqlx::PgPool,
+    key: &(Uuid, String),
+    gateway: Uuid,
+    session: Uuid,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "INSERT INTO worker_sessions(environment_id,name,gateway_id,session_id,lease_until)
+        VALUES($1,$2,$3,$4,clock_timestamp()+interval '60 seconds')
+        ON CONFLICT(environment_id,name) DO UPDATE SET gateway_id=excluded.gateway_id,
+          session_id=excluded.session_id,lease_until=excluded.lease_until
+        WHERE worker_sessions.lease_until<=clock_timestamp()",
+    )
+    .bind(key.0)
+    .bind(&key.1)
+    .bind(gateway)
+    .bind(session)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+pub async fn heartbeat(
+    pool: &sqlx::PgPool,
+    key: &(Uuid, String),
+    session: Uuid,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE worker_sessions SET lease_until=clock_timestamp()+interval '60 seconds'
+        WHERE environment_id=$1 AND name=$2 AND session_id=$3 AND lease_until>clock_timestamp()",
+    )
+    .bind(key.0)
+    .bind(&key.1)
+    .bind(session)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+pub async fn release(
+    pool: &sqlx::PgPool,
+    key: &(Uuid, String),
+    session: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM worker_sessions WHERE environment_id=$1 AND name=$2 AND session_id=$3",
+    )
+    .bind(key.0)
+    .bind(&key.1)
+    .bind(session)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

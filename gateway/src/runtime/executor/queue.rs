@@ -10,7 +10,9 @@ async fn drain(state: &AppState, thread_id: Uuid) {
     loop {
         // Cancellation can win only before this atomic claim. Leave paused queues intact.
         let next: Option<(Uuid, bool)> =
-            match crate::repositories::turns::claim_local(&state.pool, thread_id).await {
+            match crate::repositories::turns::claim_local(state.gateway_id, &state.pool, thread_id)
+                .await
+            {
                 Ok(next) => next,
                 Err(err) => {
                     tracing::error!(%thread_id, %err, "could not read turn queue");
@@ -20,40 +22,39 @@ async fn drain(state: &AppState, thread_id: Uuid) {
         let Some((turn_id, read_only)) = next else {
             return;
         };
-        if let Err(err) = run_turn(state, turn_id, read_only, None).await {
+        if let Err(err) = run_turn(state, turn_id, read_only, SandboxExecutor::Direct).await {
             tracing::warn!(%turn_id, %err, "turn failed");
-            if let Err(db_err) = mark_failed(&state.pool, turn_id, &err.to_string()).await {
+            if let Err(db_err) = mark_failed(state, turn_id, &err.to_string()).await {
                 tracing::error!(%turn_id, %db_err, "could not record turn failure");
             }
         }
     }
 }
 
-/// On startup: turns left `running` by a previous process can no longer finish, so they
-/// are failed. Threads with queued turns get their queues drained again.
+/// Recover only abandoned work. The claim itself is atomic across gateways.
 pub async fn recover(state: &AppState) -> Result<usize, sqlx::Error> {
-    let interrupted = sqlx::query(
-        "UPDATE turns SET status = 'failed', error = 'gateway restarted before the turn finished', completed_at = now()
-         WHERE status = 'running' OR (status='queued' AND dispatch_started_at IS NOT NULL AND executor_name IS NOT NULL)",
-    )
-    .execute(&state.pool)
-    .await?
-    .rows_affected();
-    sqlx::query(
-        "UPDATE threads SET state = 'failed'
-         WHERE id IN (SELECT thread_id FROM turns WHERE error = 'gateway restarted before the turn finished')",
-    )
-    .execute(&state.pool)
-    .await?;
-
-    sqlx::query("UPDATE turns SET dispatch_started_at=NULL WHERE status='queued' AND dispatch_started_at IS NOT NULL")
-        .execute(&state.pool).await?;
-    let queued: Vec<Uuid> =
-        sqlx::query_scalar("SELECT DISTINCT thread_id FROM turns WHERE status = 'queued'")
-            .fetch_all(&state.pool)
-            .await?;
+    let interrupted = leases::expire(&state.pool).await?;
+    let queued:Vec<Uuid>=sqlx::query_scalar(
+        "SELECT DISTINCT t.thread_id FROM turns t JOIN threads th ON th.id=t.thread_id
+         LEFT JOIN environments e ON e.id=th.environment_id
+         WHERE t.status='queued' AND t.dispatch_started_at IS NULL
+           AND NOT coalesce(e.dispatch_paused,false) AND e.endpoint IS DISTINCT FROM 'worker://pool'
+           AND NOT EXISTS(SELECT FROM turns a WHERE a.thread_id=t.thread_id
+             AND (a.status='running' OR (a.status='queued' AND a.dispatch_started_at IS NOT NULL)))")
+        .fetch_all(&state.pool).await?;
     for thread_id in queued {
         spawn_drain(state.clone(), thread_id);
     }
-    Ok(interrupted as usize)
+    Ok(interrupted)
+}
+
+pub fn spawn_recovery(state: AppState) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            if let Err(error) = recover(&state).await {
+                tracing::warn!(%error,"could not recover expired execution leases");
+            }
+        }
+    });
 }

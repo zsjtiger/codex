@@ -11,7 +11,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use super::{Notification, RpcError, RuntimeError, outputs};
-use crate::{services::billing::record_usage, state::AppState};
+use crate::{repositories::leases, runtime::sandbox::SandboxExecutor, state::AppState};
 
 /// Longest a single turn may run before the gateway gives up waiting for it.
 const TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -70,7 +70,7 @@ pub use commands::{fork_codex_thread, interrupt, steer};
 use completion::*;
 pub use context::codex_mcp_config;
 use context::*;
-pub use queue::{recover, spawn_drain};
+pub use queue::{recover, spawn_drain, spawn_recovery};
 mod effects;
 pub(crate) use effects::document_title;
 use effects::{auto_commit_turn, save_summary_document};
@@ -83,8 +83,8 @@ pub(super) async fn run_worker_turn(
     read_only: bool,
     lease: super::Lease,
 ) {
-    if let Err(err) = run_turn(state, id, read_only, Some(lease)).await {
-        if let Err(e) = mark_failed(&state.pool, id, &err.to_string()).await {
+    if let Err(err) = run_turn(state, id, read_only, SandboxExecutor::Worker(lease)).await {
+        if let Err(e) = mark_failed(state, id, &err.to_string()).await {
             tracing::error!(%id, %e, "failed to record worker failure");
         }
     }
@@ -94,8 +94,49 @@ async fn run_turn(
     state: &AppState,
     turn_id: Uuid,
     read_only: bool,
-    worker: Option<super::Lease>,
+    target: SandboxExecutor,
 ) -> Result<(), DispatchError> {
+    // Dropping the execution future also stops renewal. Delayed heartbeats
+    // must not revive an expired turn after a database outage.
+    let watchdog = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            match tokio::time::timeout(
+                Duration::from_secs(15),
+                leases::renew(&state.pool, state.gateway_id, turn_id),
+            )
+            .await
+            {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => {
+                    return Err(DispatchError::Protocol("execution lease lost".into()));
+                }
+                Ok(Err(e)) => return Err(DispatchError::Database(e)),
+                Err(_) => return Err(DispatchError::Timeout),
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        result=watchdog=>result,
+        result=execute(state,turn_id,read_only,target)=>result,
+    }
+}
+
+async fn check_owner(state: &AppState, id: Uuid) -> Result<(), DispatchError> {
+    if !leases::renew(&state.pool, state.gateway_id, id).await? {
+        return Err(DispatchError::Protocol("execution lease lost".into()));
+    }
+    Ok(())
+}
+
+async fn execute(
+    state: &AppState,
+    turn_id: Uuid,
+    read_only: bool,
+    target: SandboxExecutor,
+) -> Result<(), DispatchError> {
+    check_owner(state, turn_id).await?;
     let mut turn = load_for_execution(&state.pool, turn_id).await?;
     if read_only && turn.kind == "review" {
         return Err(DispatchError::Protocol(
@@ -125,23 +166,15 @@ async fn run_turn(
     } else {
         None
     };
-    let lease = match worker {
-        Some(lease) => {
-            if turn.repo_id.is_some() || turn.endpoint.as_deref() != Some(super::workers::POOL) {
-                return Err(DispatchError::Protocol(
-                    "pool requires a chat without a gateway repository".into(),
-                ));
-            }
-            lease
-        }
-        None => {
-            state
-                .runtime
-                .lease(environment_id, turn.endpoint.as_deref())
-                .await?
-        }
-    };
-
+    let lease = target
+        .acquire(
+            &state.runtime,
+            environment_id,
+            turn.endpoint.as_deref(),
+            turn.repo_id.is_some(),
+        )
+        .await
+        .map_err(DispatchError::Protocol)?;
     // A code thread runs in its own checkout of the repository.
     let cwd = match turn.repo_id {
         Some(repo_id) => {
@@ -282,6 +315,7 @@ async fn run_turn(
     if let Some(cwd) = &cwd {
         params["cwd"] = json!(cwd);
     }
+    check_owner(state, turn_id).await?;
     // A review runs as a turn of its own, on the same thread; its target was chosen when it was queued.
     let response = if turn.kind == "review" {
         let target: Value = serde_json::from_str(turn.target.as_deref().unwrap_or("null"))
@@ -301,22 +335,22 @@ async fn run_turn(
         .ok_or_else(|| DispatchError::Protocol("turn/start returned no turn id".to_string()))?
         .to_string();
 
-    sqlx::query("UPDATE turns SET status = 'running', codex_turn_id = $2 WHERE id = $1")
-        .bind(turn_id)
-        .bind(&codex_turn_id)
-        .execute(&state.pool)
-        .await?;
+    leases::transition(
+        &state.pool,
+        state.gateway_id,
+        turn_id,
+        "running",
+        None,
+        Some(&codex_turn_id),
+        (0, 0),
+    )
+    .await?;
     // Replies that arrived before this link are written now; later ones find the turn themselves.
     state
         .runtime
         .hub()
         .link_replies(&state.pool, &codex_turn_id)
         .await;
-    sqlx::query("UPDATE threads SET state = 'running', updated_at = now() WHERE id = $1")
-        .bind(turn.thread_id)
-        .execute(&state.pool)
-        .await?;
-
     let outcome = tokio::time::timeout(
         TURN_TIMEOUT,
         wait_for_completion(&mut events, &codex_thread_id, &codex_turn_id),
@@ -324,6 +358,7 @@ async fn run_turn(
     .await
     .map_err(|_| DispatchError::Timeout)??;
 
+    check_owner(state, turn_id).await?;
     // A code turn is committed before it reads as completed, so the commit exists by then.
     if outcome.status == "completed" {
         if let Some(repo_id) = turn.repo_id {
@@ -363,44 +398,24 @@ async fn run_turn(
         }
     }
 
-    // Settle usage before releasing the active slot.
-    let (input_tokens, output_tokens) = outcome.usage;
-    if input_tokens > 0 || output_tokens > 0 {
-        record_usage(
-            &state.pool,
-            turn.workspace_id,
-            turn.created_by,
-            Some(turn.thread_id),
-            Some(turn_id),
-            input_tokens,
-            output_tokens,
-        )
-        .await?;
-    }
-
-    sqlx::query("UPDATE turns SET status = $2, error = $3, completed_at = now() WHERE id = $1")
-        .bind(turn_id)
-        .bind(&outcome.status)
-        .bind(outcome.error.as_deref())
-        .execute(&state.pool)
-        .await?;
-    let thread_state = if outcome.status == "completed" {
-        "idle"
-    } else {
-        "failed"
-    };
-    sqlx::query(
-        "UPDATE threads SET state = $2, last_activity_at = now(), updated_at = now() WHERE id = $1",
-    )
-    .bind(turn.thread_id)
-    .bind(thread_state)
-    .execute(&state.pool)
-    .await?;
-
+    // Keep the turn lease until attachment uploads finish.
     if let Some(dir) = &output_dir {
-        outputs::collect(state, turn.workspace_id, turn.thread_id, turn_id, dir).await?;
+        if let Err(error) =
+            outputs::collect(state, turn.workspace_id, turn.thread_id, turn_id, dir).await
+        {
+            tracing::warn!(%turn_id,%error,"could not collect turn outputs");
+        }
     }
-
+    leases::transition(
+        &state.pool,
+        state.gateway_id,
+        turn_id,
+        &outcome.status,
+        outcome.error.as_deref(),
+        None,
+        outcome.usage,
+    )
+    .await?;
     Ok(())
 }
 
@@ -448,29 +463,24 @@ async fn start_codex_thread(
 }
 
 pub(super) async fn mark_failed(
-    pool: &PgPool,
+    state: &AppState,
     turn_id: Uuid,
     message: &str,
 ) -> Result<(), sqlx::Error> {
-    let changed = sqlx::query(
-        "UPDATE turns SET status = 'failed', error = $2, completed_at = now()
-         WHERE id = $1 AND status IN ('queued', 'running')",
+    match leases::transition(
+        &state.pool,
+        state.gateway_id,
+        turn_id,
+        "failed",
+        Some(message),
+        None,
+        (0, 0),
     )
-    .bind(turn_id)
-    .bind(message)
-    .execute(pool)
-    .await?;
-    if changed.rows_affected() == 0 {
-        return Ok(());
+    .await
+    {
+        Err(sqlx::Error::RowNotFound) => Ok(()),
+        result => result,
     }
-    sqlx::query(
-        "UPDATE threads SET state = 'failed', updated_at = now()
-         WHERE id = (SELECT thread_id FROM turns WHERE id = $1)",
-    )
-    .bind(turn_id)
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 /// Compacts a thread's history. The turn completes when app-server reports that the thread was compacted.
@@ -481,18 +491,16 @@ async fn run_compact(
     codex_thread_id: &str,
     events: &mut broadcast::Receiver<Notification>,
 ) -> Result<(), DispatchError> {
-    sqlx::query("UPDATE turns SET status = 'running' WHERE id = $1")
-        .bind(turn_id)
-        .execute(&state.pool)
-        .await?;
-    let thread_id: Uuid = sqlx::query_scalar("SELECT thread_id FROM turns WHERE id = $1")
-        .bind(turn_id)
-        .fetch_one(&state.pool)
-        .await?;
-    sqlx::query("UPDATE threads SET state = 'running', updated_at = now() WHERE id = $1")
-        .bind(thread_id)
-        .execute(&state.pool)
-        .await?;
+    leases::transition(
+        &state.pool,
+        state.gateway_id,
+        turn_id,
+        "running",
+        None,
+        None,
+        (0, 0),
+    )
+    .await?;
     lease
         .request(
             "thread/compact/start",
@@ -519,13 +527,15 @@ async fn run_compact(
     })
     .await
     .map_err(|_| DispatchError::Timeout)??;
-    sqlx::query("UPDATE turns SET status = 'completed', completed_at = now() WHERE id = $1")
-        .bind(turn_id)
-        .execute(&state.pool)
-        .await?;
-    sqlx::query("UPDATE threads SET state = 'idle', updated_at = now() WHERE id = $1")
-        .bind(thread_id)
-        .execute(&state.pool)
-        .await?;
+    leases::transition(
+        &state.pool,
+        state.gateway_id,
+        turn_id,
+        "completed",
+        None,
+        None,
+        (0, 0),
+    )
+    .await?;
     Ok(())
 }

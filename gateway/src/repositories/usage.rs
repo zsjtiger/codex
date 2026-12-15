@@ -78,7 +78,7 @@ pub async fn query_report(
 
 /// Records token usage for a finished turn. Called by the runtime, not over HTTP.
 pub async fn record_usage(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     workspace_id: Uuid,
     user_id: Option<Uuid>,
     thread_id: Option<Uuid>,

@@ -14,7 +14,7 @@ browser and per-session `codex app-server` processes (see `../codex-rs/app-serve
   `endpoint`. Turns on a thread run one at a time, oldest first.
 - Browser WebSocket at `/ws`: authenticated, streams a thread's app-server events, and
   routes approval requests to the browser.
-- Restart recovery: turns interrupted by a restart are failed, queued turns resume.
+- Lease recovery preserves active turns across Gateway restarts and fails expired claims without replay.
 - Idle local app-servers are stopped after `GATEWAY_IDLE_SECS`.
 - Attachment bytes are stored on local disk or in S3 (`GATEWAY_STORAGE`).
 - Accounts sign in with a username and password. Email-only sign-in exists for
@@ -218,6 +218,7 @@ src/
     ├── executor/    queue, context, commands, completion and side effects
     ├── events/      browser event routing, approvals and persistence
     ├── workers/     worker sessions and private sandbox connections
+    ├── sandbox.rs   direct and pooled executor selection
     ├── scheduler.rs scheduled tasks
     └── rpc.rs       JSON-RPC over WebSocket to app-server
 tests/turn_repository.rs transaction visibility, sequence allocation and local claims
@@ -254,9 +255,19 @@ Runtime code can use services directly without importing HTTP handlers.
 The library keeps the original `routes`, `runtime::dispatch`, `runtime::hub` and
 `runtime::schedule` paths available for existing callers.
 
-**Deployment limitation.** Startup recovery assumes a single Gateway owns the
-database's active turns. Multiple workers can connect to that Gateway. Starting a
-second Gateway against the same database can mark the first one's turns as failed.
+### Shared execution leases
+
+Migration 0042 adds PostgreSQL turn ownership and named Worker sessions. Drain legacy
+Gateways before the upgrade. Earlier binaries can invalidate all running work on startup.
+A live turn renews its 90-second lease every 15 seconds. Every Gateway checks for expired
+claims on boot and every 30 seconds. Completion, thread state and token usage commit
+together. An expired operation may have produced external effects, so inspect it before
+submitting a replacement.
+
+Worker slots are visible across Gateways. A slot expires after 60 seconds without
+renewal. Browser events, approvals, interrupts and local app-server state still depend
+on the owning process. Keep those requests on that process. For deployment details
+see [execution pools](docs/execution-pools.md).
 
 ## Cross-origin access (desktop app)
 
