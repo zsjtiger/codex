@@ -660,3 +660,126 @@ async fn execution_controls_and_heartbeat(pool: PgPool) {
     assert!(!audit.to_string().contains(token));
     assert_eq!(audit[0]["details"]["operation"], "revoke_monitor");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn pool_requires_dedicated_credentials_and_never_falls_back(pool: PgPool) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+    let state = AppState::new(pool.clone(), false, RuntimeConfig::default());
+    let (admin, id) = register(&state, "manager").await;
+    let (member, _) = register(&state, "member").await;
+    sqlx::query("UPDATE users SET platform_admin=true WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (ws, _) = setup(&state, &member, None).await;
+    let list = "/api/v1/admin/runtimes";
+    let (_, rows) = call(&state, "GET", list, &admin, None).await;
+    let env = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["workspace"] == "Runtime")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let create = format!("{list}/{env}");
+    let action = Some(json!({"action":"create_pool"}));
+    assert_eq!(
+        call(&state, "POST", &create, &member, action.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, created) = call(&state, "POST", &create, &admin, action).await;
+    let token = created["token"].as_str().unwrap();
+    let pool_id = created["id"].as_str().unwrap();
+    let (_, thread) = call(
+        &state,
+        "POST",
+        &format!("/api/v1/workspaces/{ws}/threads"),
+        &member,
+        Some(json!({"environment_id":pool_id})),
+    )
+    .await;
+    let path = format!("/api/v1/threads/{}/turns", thread["id"].as_str().unwrap());
+    let (_, job) = call(
+        &state,
+        "POST",
+        &path,
+        &member,
+        Some(json!({"input":"test"})),
+    )
+    .await;
+    let server = spawn_gateway(state.clone()).await;
+    let request = |credential: &str| {
+        let mut req = format!("ws://{server}/api/v1/workers/execute/{pool_id}/node-1")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert(
+            "authorization",
+            format!("Bearer {credential}").parse().unwrap(),
+        );
+        req
+    };
+    assert!(connect_async(request(&admin)).await.is_err());
+    assert_eq!(
+        call(&state, "GET", &path, &member, None).await.1[0]["status"],
+        "queued"
+    );
+    let (mut socket, _) = connect_async(request(token)).await.unwrap();
+    let mut started = false;
+    for _ in 0..8 {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(4), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        if value["method"] == "initialized" {
+            continue;
+        }
+        let result = match value["method"].as_str().unwrap() {
+            "initialize" => json!({}),
+            "thread/start" => json!({"thread":{"id":"worker-thread"}}),
+            "turn/start" => {
+                started = true;
+                break;
+            }
+            method => panic!("unexpected {method}"),
+        };
+        socket
+            .send(Message::Text(
+                json!({"id":value["id"],"result":result}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+    }
+    assert!(started);
+    socket.close(None).await.unwrap();
+    let failed = wait_for_turn(&state, &member, thread["id"].as_str().unwrap(), 0).await;
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["id"], job["id"]);
+    let (_, jobs) = call(&state, "GET", "/api/v1/admin/jobs", &admin, None).await;
+    assert_eq!(jobs[0]["executor"], "node-1");
+    let (_, audit) = call(&state, "GET", "/api/v1/admin/audit", &admin, None).await;
+    assert!(!audit.to_string().contains(token));
+    let rotate = format!("{list}/{pool_id}");
+    assert_eq!(
+        call(
+            &state,
+            "POST",
+            &rotate,
+            &admin,
+            Some(json!({"action":"rotate_pool"}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert!(connect_async(request(token)).await.is_err());
+}

@@ -142,6 +142,9 @@ export function Composer(props: ComposerProps) {
 
   useEffect(() => {
     let current = true;
+    setModel("");
+    setEffort("");
+    setModels([]);
     if (!environmentId) return;
     environmentApi
       .models(environmentId)

@@ -46,6 +46,7 @@ interface HomeProps {
   streamText: Record<string, string>;
   toolUses: Record<string, ToolUse[]>;
   environment: Environment | null;
+  pools: Environment[];
   activity: Record<string, Activity>;
   work: Record<string, WorkLog>;
   diffs: Record<string, string>;
@@ -57,7 +58,7 @@ interface HomeProps {
   onDraftProject: (projectId: string | null) => void;
   onCreateProject: (name: string) => Promise<string>;
   onThreadChanged: () => void;
-  onSend: (text: string, options: SendOptions) => void;
+  onSend: (text: string, options: SendOptions, poolId?: string) => void;
   onStop: (turnId: string) => void;
   onAnswer: (approval: Approval, result: unknown) => void;
   onFeedback: (turnId: string, rating: "up" | "down" | null) => void;
@@ -71,7 +72,9 @@ interface HomeProps {
 }
 
 export function Home(props: HomeProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const [selectedPool, setPool] = useState("");
+  const poolId = props.pools.find((p) => p.id === selectedPool)?.id;
   const { prefill, onPrefillUsed, onAddPlugin, onAction, onFork, onRevert, predictions, onSuggestNext, onDismissSuggestion, user, workspaceId, thread, threads, onOpenThread, turns, agentText, streamText, toolUses, activity, work, diffs, commandOutput, environment, approvals, sending, projects, draftProjectId, onDraftProject, onCreateProject, onThreadChanged, onSend, onStop, onAnswer, onFeedback, onOpenArtifacts, upload, error, onError, onDismissError, notices, onDismissNotice } = props;
   const pending = approvals.filter((a) => a.threadId === thread?.id);
   // The newest finished turn whose suggestion is ready is offered above the composer.
@@ -296,7 +299,7 @@ export function Home(props: HomeProps) {
               prefill={prefill}
               onPrefillUsed={onPrefillUsed}
               suggestion={suggestion}
-              environmentId={environment?.id ?? null}
+              environmentId={thread.environment_id ?? environment?.id ?? null}
               onSend={onSend}
               onAction={onAction}
               onSearchFiles={hasRepo ? searchFiles : undefined}
@@ -320,12 +323,21 @@ export function Home(props: HomeProps) {
             <SparkIcon className="greeting-mark" />
             <span>{tx("You’re here!")}</span>
           </h1>
+          {props.pools.length > 0 && (
+            <label className="ba-draft-pool">
+              {locale === "zh" ? "执行环境" : "Execution environment"}
+              <select className="pill-select" value={poolId ?? ""} onChange={(event) => setPool(event.target.value)} disabled={sending}>
+                <option value="">{environment?.name}</option>
+                {props.pools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name}</option>)}
+              </select>
+            </label>
+          )}
           <Composer
             prefill={prefill}
             onPrefillUsed={onPrefillUsed}
             suggestion={suggestion}
-            environmentId={environment?.id ?? null}
-            onSend={onSend}
+            environmentId={poolId ?? environment?.id ?? null}
+            onSend={(text, options) => onSend(text, options, poolId)}
             disabled={sending}
             projects={projects}
           skills={skills}

@@ -13,6 +13,10 @@ use uuid::Uuid;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/workers/execute/{pool}/{name}",
+            get(crate::runtime::workers::connect),
+        )
         .route("/admin/jobs", get(jobs))
         .route("/admin/jobs/{id}/stop", post(stop))
         .route("/admin/runtimes", get(runtimes))
@@ -38,7 +42,7 @@ async fn jobs(
         return Err(ApiError::BadRequest("Invalid job filter".into()));
     }
     let rows=sqlx::query_scalar(
- "SELECT jsonb_build_object('id',t.id,'kind',t.kind,'model',t.model,
+ "SELECT jsonb_build_object('id',t.id,'kind',t.kind,'model',t.model,'executor',t.executor_name,
    'status',CASE WHEN t.status='queued' AND t.dispatch_started_at IS NOT NULL THEN 'starting' ELSE t.status END,
    'created',t.created_at,'finished',t.completed_at,'workspace',w.name,'environment',e.name,'email',u.email)
  FROM turns t JOIN threads th ON th.id=t.thread_id JOIN workspaces w ON w.id=th.workspace_id
@@ -95,7 +99,9 @@ async fn runtimes(
     let connected = state.runtime.connected().await;
     let rows=sqlx::query_scalar(
  "SELECT jsonb_build_object('id',e.id,'name',e.name,'workspace',w.name,'remote',e.endpoint IS NOT NULL,
- 'connected',e.id=ANY($1),'paused',e.dispatch_paused,'read_only',e.turn_read_only,
+ 'pool',coalesce(e.endpoint='worker://pool',false),'authorized',e.executor_hash IS NOT NULL,
+ 'slots',coalesce($4::jsonb->(e.id::text),'[]'::jsonb),
+ 'connected',e.id=ANY($1) OR ($4::jsonb ? e.id::text),'paused',e.dispatch_paused,'read_only',e.turn_read_only,
  'running',jobs.running,'queued',jobs.queued,'monitor',m.environment_id IS NOT NULL,
  'seen',m.last_seen,'online',coalesce(m.last_seen>now()-interval '90 seconds',false),
  'cores',m.cores,'load',m.load_one,'total',m.memory_total_mb,'available',m.memory_available_mb,
@@ -106,9 +112,9 @@ async fn runtimes(
  SELECT count(*) FILTER(WHERE t.status='queued') queued,count(*) FILTER(WHERE t.status='running') running
  FROM turns t JOIN threads th ON th.id=t.thread_id WHERE th.environment_id=e.id AND t.status IN ('queued','running')
  ) jobs
- WHERE NOT $2 OR m.environment_id IS NOT NULL
+ WHERE NOT $2 OR m.environment_id IS NOT NULL OR e.endpoint='worker://pool'
  ORDER BY e.created_at DESC,e.id DESC LIMIT 31 OFFSET $3")
- .bind(connected).bind(filter.status=="workers").bind(i64::from(filter.offset)).fetch_all(&state.pool).await?;
+ .bind(connected).bind(filter.status=="workers").bind(i64::from(filter.offset)).bind(state.runtime.workers.snapshot()).fetch_all(&state.pool).await?;
     Ok(Json(rows))
 }
 
@@ -128,8 +134,38 @@ async fn control(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ApiError::NotFound)?;
+    let mut id = id;
+    let mut name = name;
     let mut result = json!({});
     match req.action.as_str() {
+        "create_pool" | "rotate_pool" | "revoke_pool" => {
+            if req.action != "revoke_pool" && crate::models::enabled() {
+                return Err(ApiError::Conflict(
+                    "Managed models require local execution".into(),
+                ));
+            }
+            if req.action == "create_pool" {
+                let new_id = Uuid::new_v4();
+                name = format!("Pool-{}", &new_id.simple().to_string()[..10]);
+                sqlx::query("INSERT INTO environments (id,workspace_id,name,status,endpoint)
+                             SELECT $2,workspace_id,$3,'ready','worker://pool' FROM environments WHERE id=$1")
+                    .bind(id).bind(new_id).bind(&name).execute(&mut *tx).await?;
+                id = new_id;
+            }
+            let token =
+                (req.action != "revoke_pool").then(|| format!("exec_{}", auth::new_token()));
+            let changed = sqlx::query(
+                "UPDATE environments SET executor_hash=$2 WHERE id=$1 AND endpoint='worker://pool'",
+            )
+            .bind(id)
+            .bind(token.as_deref().map(auth::hash_token))
+            .execute(&mut *tx)
+            .await?;
+            if changed.rows_affected() == 0 {
+                return Err(ApiError::BadRequest("Expected execution pool".into()));
+            }
+            result = json!({"id":id,"name":name,"token":token});
+        }
         "pause" | "resume" => {
             sqlx::query("UPDATE environments SET dispatch_paused=$2 WHERE id=$1")
                 .bind(id)

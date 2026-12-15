@@ -57,7 +57,7 @@ struct Subscription {
     thread_id: Uuid,
     handle: u64,
     /// Keeps the environment's app-server alive while the browser is watching it.
-    _lease: Lease,
+    _lease: Option<Lease>,
 }
 
 pub async fn ws_handler(
@@ -222,11 +222,13 @@ async fn subscribe(
         .map_err(|_| "thread not found".to_string())?;
     let environment_id = environment_id.ok_or_else(|| "thread has no environment".to_string())?;
 
-    let lease = state
-        .runtime
-        .lease(environment_id, endpoint.as_deref())
-        .await
-        .map_err(|err| err.to_string())?;
+    // Pool connections are held by the worker registry, even without subscribers.
+    let lease = if endpoint.as_deref() == Some(crate::runtime::workers::POOL) {
+        None
+    } else {
+        Some(state.runtime.lease(environment_id, endpoint.as_deref()).await
+            .map_err(|err| err.to_string())?)
+    };
     let handle = state.runtime.hub().subscribe(thread_id, outbound.clone());
     subscriptions.push(Subscription {
         thread_id,

@@ -346,6 +346,7 @@ export function App() {
             streamText={codex.streamText}
             toolUses={codex.toolUses}
             environment={codex.environment}
+            pools={codex.pools}
             activity={codex.activity}
             work={codex.work}
             diffs={codex.diffs}
@@ -361,7 +362,7 @@ export function App() {
               return created.id;
             }}
             onThreadChanged={() => void codex.refreshThreads()}
-            onSend={(text, options) => void codex.sendMessage(text, options)}
+            onSend={(text, options, poolId) => void codex.sendMessage(text, options, poolId)}
             onStop={(turnId) => void codex.interrupt(turnId)}
             onAnswer={codex.answerApproval}
             onFeedback={codex.setFeedback}

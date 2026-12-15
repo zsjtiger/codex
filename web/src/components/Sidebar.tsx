@@ -320,7 +320,6 @@ export function Sidebar(props: SidebarProps) {
           <SparkIcon className="footer-mark" />
           <div className="account">
             <span className="account-name">{workspaceName || user.display_name}</span>
-            <span className="account-plan"> · {tx("Gateway")}</span>
           </div>
           <span className={`status-dot status-${socketStatus}`} title={statusLabel[socketStatus]} />
           <ChevronIcon />

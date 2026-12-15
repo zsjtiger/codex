@@ -13,13 +13,10 @@ use std::{
     },
 };
 
-use futures_util::{SinkExt, StreamExt, stream::SplitStream};
+use futures_util::{SinkExt, Stream, StreamExt};
 use serde_json::{Value, json};
-use tokio::{
-    net::TcpStream,
-    sync::{broadcast, mpsc, oneshot},
-};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 const EVENT_BUFFER: usize = 4096;
 
@@ -65,7 +62,6 @@ pub struct ServerRequest {
 }
 
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>>;
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub struct RpcConnection {
     outgoing: mpsc::Sender<String>,
@@ -95,6 +91,21 @@ impl RpcConnection {
             }
         });
 
+        let incoming = stream
+            .take_while(|frame| std::future::ready(frame.is_ok()))
+            .filter_map(|frame| {
+                std::future::ready(match frame {
+                    Ok(Message::Text(text)) => Some(text.to_string()),
+                    _ => None,
+                })
+            });
+        Self::from_frames(outgoing, incoming).await
+    }
+
+    pub(super) async fn from_frames(
+        outgoing: mpsc::Sender<String>,
+        stream: impl Stream<Item = String> + Unpin + Send + 'static,
+    ) -> Result<Arc<Self>, RpcError> {
         let (notifications, _) = broadcast::channel(EVENT_BUFFER);
         let (server_requests, _) = broadcast::channel(EVENT_BUFFER);
         let connection = Arc::new(Self {
@@ -197,16 +208,13 @@ impl RpcConnection {
 }
 
 async fn read_loop(
-    mut stream: SplitStream<Socket>,
+    mut stream: impl Stream<Item = String> + Unpin,
     pending: Pending,
     notifications: broadcast::Sender<Notification>,
     server_requests: broadcast::Sender<ServerRequest>,
     closed: Arc<AtomicBool>,
 ) {
-    while let Some(Ok(message)) = stream.next().await {
-        let Message::Text(text) = message else {
-            continue;
-        };
+    while let Some(text) = stream.next().await {
         let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
             continue;
         };

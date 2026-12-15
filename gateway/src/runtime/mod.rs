@@ -6,6 +6,7 @@
 //! a connection; idle local processes are stopped once no lease is held.
 
 pub mod dispatch;
+pub mod workers;
 pub mod documents;
 pub mod hub;
 pub mod native_skills;
@@ -128,6 +129,7 @@ pub struct Runtime {
     pool: PgPool,
     hub: Arc<Hub>,
     entries: Mutex<HashMap<Uuid, Entry>>,
+    pub workers: workers::Registry,
     thread_locks: StdMutex<HashMap<Uuid, Arc<Mutex<()>>>>,
 }
 
@@ -138,6 +140,7 @@ impl Runtime {
             pool,
             hub: Arc::new(Hub::default()),
             entries: Mutex::new(HashMap::new()),
+            workers: Default::default(),
             thread_locks: StdMutex::new(HashMap::new()),
         })
     }
@@ -166,6 +169,9 @@ impl Runtime {
         environment_id: Uuid,
         endpoint: Option<&str>,
     ) -> Result<Lease, RuntimeError> {
+        if endpoint == Some(workers::POOL) {
+            return Err(RuntimeError::Launch("this action requires a dedicated environment".into()));
+        }
         let mut entries = self.entries.lock().await;
         if let Some(entry) = entries.get_mut(&environment_id) {
             let child_alive = match entry.child.as_mut() {

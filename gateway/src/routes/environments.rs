@@ -82,6 +82,10 @@ async fn models(
 ) -> Result<Json<Vec<ModelOption>>, ApiError> {
     let env = load(&state.pool, id).await?;
     require_role(&state.pool, env.workspace_id, user.id, Role::Member).await?;
+    // The worker chooses its configured model after claiming the turn.
+    if env.endpoint.as_deref() == Some(crate::runtime::workers::POOL) {
+        return Ok(Json(Vec::new()));
+    }
     if crate::models::enabled() {
         if env.endpoint.is_some() { return Ok(Json(Vec::new())); }
         let available = super::models::available(&state.pool,user.id).await?;
@@ -212,6 +216,9 @@ async fn update(
 ) -> Result<Json<EnvironmentView>, ApiError> {
     let env = load(&state.pool, id).await?;
     require_role(&state.pool, env.workspace_id, user.id, Role::Admin).await?;
+    if env.endpoint.as_deref() == Some(crate::runtime::workers::POOL) && req.endpoint.is_some() {
+        return Err(ApiError::Conflict("cannot change an execution pool endpoint".into()));
+    }
     if let Some(name) = &req.name {
         validate::length("name", name, 1, 100)?;
     }

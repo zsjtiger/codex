@@ -385,3 +385,11 @@
   width: 100%;
   margin: 12px 0;
 }
+.ba-draft-pool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--text-muted);
+  font-size: 14px;
+}

@@ -449,6 +449,11 @@ async fn create_thread(
                 "environment does not belong to this workspace".to_string(),
             ));
         }
+        if req.repo_id.is_some() || crate::models::enabled() {
+            let pooled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM environments WHERE id=$1 AND endpoint='worker://pool')")
+                .bind(env_id).fetch_one(&state.pool).await?;
+            if pooled { return Err(ApiError::BadRequest("Use a dedicated environment for linked repositories or managed models".into())); }
+        }
     }
 
     if let Some(project_id) = req.project_id {

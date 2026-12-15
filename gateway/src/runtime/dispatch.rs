@@ -76,6 +76,7 @@ async fn drain(state: &AppState, thread_id: Uuid) {
              FROM threads th LEFT JOIN environments e ON e.id=th.environment_id
              WHERE th.id=$1 AND t.thread_id=th.id AND t.status='queued'
                AND t.dispatch_started_at IS NULL AND NOT coalesce(e.dispatch_paused,false)
+               AND e.endpoint IS DISTINCT FROM 'worker://pool'
                AND t.id=(SELECT id FROM turns WHERE thread_id=$1 AND status='queued' ORDER BY seq LIMIT 1)
              RETURNING t.id,coalesce(e.turn_read_only,false)",
         )
@@ -92,7 +93,7 @@ async fn drain(state: &AppState, thread_id: Uuid) {
         let Some((turn_id, read_only)) = next else {
             return;
         };
-        if let Err(err) = run_turn(state, turn_id, read_only).await {
+        if let Err(err) = run_turn(state, turn_id, read_only, None).await {
             tracing::warn!(%turn_id, %err, "turn failed");
             if let Err(db_err) = mark_failed(&state.pool, turn_id, &err.to_string()).await {
                 tracing::error!(%turn_id, %db_err, "could not record turn failure");
@@ -106,7 +107,7 @@ async fn drain(state: &AppState, thread_id: Uuid) {
 pub async fn recover(state: &AppState) -> Result<usize, sqlx::Error> {
     let interrupted = sqlx::query(
         "UPDATE turns SET status = 'failed', error = 'gateway restarted before the turn finished', completed_at = now()
-         WHERE status = 'running'",
+         WHERE status = 'running' OR (status='queued' AND dispatch_started_at IS NOT NULL AND executor_name IS NOT NULL)",
     )
     .execute(&state.pool)
     .await?
@@ -242,7 +243,15 @@ async fn auto_commit_turn(state: &AppState, turn: &TurnRow, repo_id: Uuid) {
     }
 }
 
-async fn run_turn(state: &AppState, turn_id: Uuid, read_only: bool) -> Result<(), DispatchError> {
+pub(super) async fn run_worker_turn(state: &AppState, id: Uuid, read_only: bool, lease: super::Lease) {
+    if let Err(err) = run_turn(state, id, read_only, Some(lease)).await {
+        if let Err(e) = mark_failed(&state.pool, id, &err.to_string()).await {
+            tracing::error!(%id, %e, "failed to record worker failure");
+        }
+    }
+}
+
+async fn run_turn(state: &AppState, turn_id: Uuid, read_only: bool, worker: Option<super::Lease>) -> Result<(), DispatchError> {
     let row = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String, Option<String>, Option<String>, Option<String>, Option<Uuid>, Option<String>, Vec<Uuid>, Option<Uuid>, String, Option<String>)>(
         "SELECT th.id, th.workspace_id, t.created_by, t.input, t.model, t.effort, th.codex_thread_id, th.environment_id, e.endpoint, t.skill_ids, th.repo_id, t.kind, t.target
          FROM turns t
@@ -286,10 +295,15 @@ async fn run_turn(state: &AppState, turn_id: Uuid, read_only: bool) -> Result<()
         turn.model = Some(selected);
         Some(grant)
     } else { None };
-    let lease = state
-        .runtime
-        .lease(environment_id, turn.endpoint.as_deref())
-        .await?;
+    let lease = match worker {
+        Some(lease) => {
+            if turn.repo_id.is_some() || turn.endpoint.as_deref() != Some(super::workers::POOL) {
+                return Err(DispatchError::Protocol("pool requires a chat without a gateway repository".into()));
+            }
+            lease
+        }
+        None => state.runtime.lease(environment_id, turn.endpoint.as_deref()).await?,
+    };
 
     // A code thread runs in its own checkout of the repository.
     let cwd = match turn.repo_id {
@@ -897,8 +911,8 @@ async fn wait_for_completion(
     }
 }
 
-async fn mark_failed(pool: &PgPool, turn_id: Uuid, message: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
+pub(super) async fn mark_failed(pool: &PgPool, turn_id: Uuid, message: &str) -> Result<(), sqlx::Error> {
+    let changed = sqlx::query(
         "UPDATE turns SET status = 'failed', error = $2, completed_at = now()
          WHERE id = $1 AND status IN ('queued', 'running')",
     )
@@ -906,6 +920,7 @@ async fn mark_failed(pool: &PgPool, turn_id: Uuid, message: &str) -> Result<(), 
     .bind(message)
     .execute(pool)
     .await?;
+    if changed.rows_affected() == 0 { return Ok(()); }
     sqlx::query(
         "UPDATE threads SET state = 'failed', updated_at = now()
          WHERE id = (SELECT thread_id FROM turns WHERE id = $1)",
@@ -1065,11 +1080,11 @@ pub async fn interrupt(state: &AppState, turn_id: Uuid) -> Result<(), String> {
     let (Some(codex_thread_id), Some(codex_turn_id)) = (codex_thread_id, codex_turn_id) else {
         return Err("turn has not started on app-server yet".to_string());
     };
-    let lease = state
-        .runtime
-        .existing_lease(environment_id, endpoint.as_deref())
-        .await
-        .ok_or_else(|| "running connection no longer available".to_string())?;
+    let lease = if endpoint.as_deref() == Some(super::workers::POOL) {
+        state.runtime.workers.running(turn_id)
+    } else {
+        state.runtime.existing_lease(environment_id, endpoint.as_deref()).await
+    }.ok_or_else(|| "running connection no longer available".to_string())?;
     lease
         .request(
             "turn/interrupt",

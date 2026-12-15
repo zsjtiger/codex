@@ -61,6 +61,7 @@ export function useCodex() {
   const [user, setUser] = useState<User | null>(null);
   const [checking, setChecking] = useState(true);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [pools, setPools] = useState<Environment[]>([]);
   const [environment, setEnvironment] = useState<Environment | null>(null);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -292,6 +293,7 @@ export function useCodex() {
     workspaceRef.current = ws;
     setWorkspace(ws);
     setEnvironment(env);
+    setPools(environments.filter((e) => e.endpoint === "worker://pool" && e.id !== env.id));
     await refreshThreads(ws);
 
     if (!socketRef.current) {
@@ -350,6 +352,7 @@ export function useCodex() {
     setUser(null);
     setWorkspace(null);
     setEnvironment(null);
+    setPools([]);
     setThreads([]);
     setActiveId(null);
     setTurns([]);
@@ -374,7 +377,7 @@ export function useCodex() {
   );
 
   const sendMessage = useCallback(
-    async (text: string, options: SendOptions = {}) => {
+    async (text: string, options: SendOptions = {}, poolId?: string) => {
       const input = text.trim();
       const ws = workspaceRef.current;
       if (!input || sending || !ws || !environment) return;
@@ -385,7 +388,7 @@ export function useCodex() {
         if (!threadId) {
           const created = await threadApi.create(ws.id, {
             title: input.slice(0, 60),
-            environment_id: environment.id,
+            environment_id: poolId ?? environment.id,
             project_id: draftProjectId,
           });
           threadId = created.id;
@@ -539,6 +542,7 @@ export function useCodex() {
     user,
     workspace,
     environment,
+    pools,
     threads,
     activeId,
     turns,

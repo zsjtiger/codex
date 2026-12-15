@@ -427,17 +427,29 @@ impl Hub {
 
     /// Reads one connection's traffic until the connection closes.
     pub async fn pump(self: Arc<Self>, pool: PgPool, connection: Arc<RpcConnection>, environment_id: Uuid) {
+        self.pump_scoped(pool, connection, environment_id, false).await;
+    }
+
+    pub(super) async fn pump_scoped(self: Arc<Self>, pool: PgPool, connection: Arc<RpcConnection>, environment_id: Uuid, pooled: bool) {
+        // A reverse worker can emit events only for threads this connection started or resumed.
+        let loaded = |params: &Value| params.get("threadId").and_then(Value::as_str)
+            .is_some_and(|id| connection.is_thread_loaded(id));
         let mut notifications = connection.subscribe();
         let mut requests = connection.subscribe_server_requests();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
                 event = notifications.recv() => match event {
+                    Ok(event) if pooled && (!loaded(&event.params) ||
+                        matches!(event.method.as_str(), "fs/changed" | "command/exec/outputDelta")) => continue,
                     Ok(event) => self.forward_event(&pool, environment_id, &event.method, &event.params).await,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 },
                 request = requests.recv() => match request {
+                    Ok(request) if pooled && request.method != "currentTime/read" && !loaded(&request.params) => {
+                        decline(&connection, &request.id, &request.method).await;
+                    }
                     Ok(request) => self.handle_server_request(&pool, &connection, request).await,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
