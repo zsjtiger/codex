@@ -1,0 +1,39 @@
+.ba-cluster .ba-stats {
+  margin: 18px 0;
+}
+.ba-cluster h3 {
+  font-size: 16px;
+  margin: 26px 0 12px;
+}
+.ba-cluster .ba-row small {
+  color: var(--text-muted);
+}
+.ba-cluster .ba-alerts {
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #df8e19 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, #df8e19 35%, var(--border));
+}
+.ba-alerts summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.ba-alerts ul {
+  line-height: 1.8;
+  max-height: 160px;
+  overflow: auto;
+  margin-bottom: 0;
+  padding-left: 20px;
+}
+.ba-cluster meter {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin-top: 5px;
+}
+.ba-cluster select {
+  margin-right: 8px;
+}
+.ba-cluster [role="status"] {
+  color: var(--text);
+}

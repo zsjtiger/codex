@@ -67,3 +67,12 @@ test("plan and user quota forms share bounds and translated labels", () => {
   assert.equal(quotaMaximum("daily_sandbox_seconds"), 2147483647);
   assert.equal(quotaMaximum("monthly_tokens"), Number.MAX_SAFE_INTEGER);
 });
+
+import { warnings } from "../src/admin/cluster/health.ts";
+
+test("cluster flags stale metrics and resource thresholds", () => {
+  assert.deepEqual(warnings(null), ["missing"]);
+  const sample = {cores: 4, load: 4, total: 1000, available: 100, disk: 1024};
+  assert.deepEqual(warnings(sample), []);
+  assert.deepEqual(warnings({...sample, load: 5, available: 99, disk: 1023}), ["load", "memory", "disk"]);
+});

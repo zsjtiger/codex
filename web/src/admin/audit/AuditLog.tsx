@@ -19,10 +19,13 @@ export type Entry = {
     | "edit_plan"
     | "runtime_control"
     | "cancel_job"
+    | "assign_job"
     | "request_interrupt";
   details: {
     model?: string;
     job?: string;
+    from?: string | null;
+    to?: string | null;
     name?: string;
     environment?: string;
     operation?: string;
@@ -71,7 +74,13 @@ export function AuditLog({ audit }: { audit: Entry[] }) {
                         : row.target}
                 </td>
                 <td>
-                  {row.action === "runtime_control" ? (
+                  {row.action === "assign_job" ? (
+                    <>
+                      {tr("改派任务", "Assign job")} · {row.details.job} ·{" "}
+                      {row.details.from ?? tr("自动", "Auto")} →{" "}
+                      {row.details.to ?? tr("自动", "Auto")}
+                    </>
+                  ) : row.action === "runtime_control" ? (
                     executionLabel(row.details.operation ?? "", zh)
                   ) : row.action === "request_interrupt" ||
                     row.action === "cancel_job" ? (

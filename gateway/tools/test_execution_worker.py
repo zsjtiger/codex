@@ -33,6 +33,16 @@ class SandboxTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             self.volume(scope)
 
+    def test_metrics_fit_websocket_ping(self):
+        sample = worker.host_sample()
+        self.assertLessEqual(len(sample), 125)
+        self.assertTrue(sample.startswith(b"bz1:"))
+        cores, load, total, available, disk = json.loads(sample[4:])
+        self.assertGreater(cores, 0)
+        self.assertGreaterEqual(load, 0)
+        self.assertGreaterEqual(total, available)
+        self.assertGreaterEqual(disk, 0)
+
     def test_workspace_identity(self):
         owner, thread = uuid4(), uuid4()
         original = self.volume((owner, thread))

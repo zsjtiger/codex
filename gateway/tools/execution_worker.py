@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import shutil
 import sys
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -89,6 +90,28 @@ async def bridge(ws, args):
             await proc.wait()
 
 
+def host_sample():
+    memory = {}
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        key, value = line.split(":", 1)
+        if key in ("MemTotal", "MemAvailable"):
+            memory[key] = int(value.split()[0]) // 1024
+    data = [os.cpu_count() or 1, round(os.getloadavg()[0], 2),
+            memory["MemTotal"], memory["MemAvailable"], shutil.disk_usage("/").free // 1048576]
+    return b"bz1:" + json.dumps(data, separators=(",", ":")).encode()
+
+
+async def report_metrics(ws):
+    while True:
+        try:
+            payload = await asyncio.to_thread(host_sample)
+            if len(payload) <= 125:
+                await ws.ping(payload)
+        except (KeyError, ValueError, OSError):
+            pass  # Monitoring is optional. Keep the independent transport heartbeat.
+        await asyncio.sleep(15)
+
+
 async def run(args, token):
     uri = f"{args.gateway.rstrip('/')}/api/v1/workers/execute/{args.pool}/{args.name}"
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
@@ -101,7 +124,12 @@ async def run(args, token):
                 uri, additional_headers=headers,
                 proxy=None, ping_interval=10, ping_timeout=15, max_size=32 * 1024 * 1024,
             ) as ws:
-                await bridge(ws, args)
+                metrics = asyncio.create_task(report_metrics(ws))
+                try:
+                    await bridge(ws, args)
+                finally:
+                    metrics.cancel()
+                    await asyncio.gather(metrics, return_exceptions=True)
         except InvalidStatus as exc:
             if exc.response.status_code == 400:
                 sys.exit("Check sandbox mode: use --legacy only for shared pools")

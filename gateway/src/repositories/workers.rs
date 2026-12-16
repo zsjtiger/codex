@@ -82,7 +82,7 @@ pub async fn register(
         "INSERT INTO worker_sessions(environment_id,name,gateway_id,session_id,lease_until)
         VALUES($1,$2,$3,$4,clock_timestamp()+interval '60 seconds')
         ON CONFLICT(environment_id,name) DO UPDATE SET gateway_id=excluded.gateway_id,
-          session_id=excluded.session_id,lease_until=excluded.lease_until
+          session_id=excluded.session_id,lease_until=excluded.lease_until,metrics=NULL,sampled_at=NULL
         WHERE worker_sessions.lease_until<=clock_timestamp()",
     )
     .bind(key.0)

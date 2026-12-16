@@ -5,6 +5,7 @@
 //! gateway starts with its own `CODEX_HOME`. Callers hold a `Lease` while they use
 //! a connection; idle local processes are stopped once no lease is held.
 
+pub mod cluster;
 pub mod executor;
 pub use executor as dispatch;
 pub mod workers;

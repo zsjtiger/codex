@@ -1,3 +1,4 @@
+import { Cluster } from "./cluster/Cluster";
 import { AdminExecution } from "./execution/AdminExecution";
 import { AdminDashboard } from "./dashboard/AdminDashboard";
 import { AdminPlans, planName, type Plan } from "./plans/AdminPlans";
@@ -177,6 +178,7 @@ export function AdminConsole({
                 ["users", tr("用户与限额", "Users & limits")],
                 ["plans", tr("套餐管理", "Plans")],
                 ["models", tr("模型与密钥", "Models & keys")],
+                ["cluster", tr("集群", "Cluster")],
                 ["jobs", tr("任务管理", "Jobs")],
                 ["sandboxes", tr("沙箱", "Sandboxes")],
                 ["workers", "Worker"],
@@ -226,7 +228,9 @@ export function AdminConsole({
             )}
             {notice && <p role="status">{notice}</p>}
             {error && !target && <p role="alert">{error}</p>}
-            {["jobs", "sandboxes", "workers"].includes(tab) ? (
+            {tab === "cluster" ? (
+              <Cluster revision={revision} />
+            ) : ["jobs", "sandboxes", "workers"].includes(tab) ? (
               <AdminExecution key={tab} tab={tab} revision={revision} />
             ) : tab === "dashboard" ? (
               <AdminDashboard revision={revision} />

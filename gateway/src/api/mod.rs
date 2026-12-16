@@ -29,6 +29,7 @@ pub fn router() -> Router<AppState> {
     let api = Router::new()
         .merge(auth::routes())
         .merge(admin::routes())
+        .merge(admin::cluster::routes())
         .merge(admin::execution::routes())
         .merge(admin::operations::routes())
         .merge(admin::models::routes())

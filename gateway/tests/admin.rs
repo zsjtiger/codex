@@ -807,3 +807,142 @@ async fn pool_requires_dedicated_credentials_and_never_falls_back(pool: PgPool) 
     );
     assert!(connect_async(isolated).await.is_err());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn cluster_reports_live_slots_and_only_moves_fresh_jobs(pool: PgPool) {
+    use codex_gateway::{repositories::workers, runtime::cluster};
+    use futures_util::SinkExt;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+    let state = AppState::new(pool.clone(), false, RuntimeConfig::default());
+    let (admin, actor) = register(&state, "ops").await;
+    let (member, user) = register(&state, "writer").await;
+    sqlx::query("UPDATE users SET platform_admin=true WHERE id=$1")
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (ws, _) = setup(&state, &member, None).await;
+    let path = "/api/v1/admin/cluster";
+    assert_eq!(
+        call(&state, "GET", path, &member, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    cluster::heartbeat(&state).await.unwrap();
+    sqlx::query("INSERT INTO gateway_nodes(id,last_seen) VALUES(gen_random_uuid(),now()-interval '2 minutes')").execute(&pool).await.unwrap();
+    let hash = codex_gateway::auth::hash_token("exec_cluster_test");
+    let env:Uuid=sqlx::query_scalar("INSERT INTO environments(workspace_id,name,endpoint,executor_hash,private_sandboxes,dispatch_paused)
+        VALUES($1::uuid,'Private','worker://pool',$2,true,true) RETURNING id")
+        .bind(ws).bind(&hash).fetch_one(&pool).await.unwrap();
+    let job:Uuid=sqlx::query_scalar("WITH th AS (INSERT INTO threads(environment_id,workspace_id,created_by)
+        SELECT id,workspace_id,$2 FROM environments WHERE id=$1 RETURNING id)
+        INSERT INTO turns(thread_id,created_by,seq,input) SELECT id,$2,1,'PRIVATE_TEST_MESSAGE' FROM th RETURNING id")
+        .bind(env).bind(user).fetch_one(&pool).await.unwrap();
+    let server = spawn_gateway(state.clone()).await;
+    let mut req = format!("ws://{server}/api/v1/workers/execute/{env}/alpha")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", "Bearer exec_cluster_test".parse().unwrap());
+    req.headers_mut()
+        .insert("x-baize-sandbox", "turn-v1".parse().unwrap());
+    let (mut sock, _) = connect_async(req).await.unwrap();
+    sock.send(Message::Ping(b"bz1:[4,1.2,4096,2048,8000]".to_vec().into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        loop {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM worker_sessions WHERE metrics IS NOT NULL",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if count == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (status, view) = call(&state, "GET", path, &admin, None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["nodes"][1]["online"], false);
+    assert_eq!(view["workers"][0]["metrics"]["available"], 2048);
+    assert_eq!(view["jobs"][0]["movable"], true);
+    assert!(!view.to_string().contains("PRIVATE_TEST_MESSAGE"));
+    assert!(!view.to_string().contains(&hash));
+    let assign = format!("/api/v1/admin/jobs/{job}/assign");
+    let pin = Some(json!({"worker":"alpha","expected":""}));
+    assert_eq!(
+        call(&state, "POST", &assign, &member, pin.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &state,
+            "POST",
+            &assign,
+            &admin,
+            Some(json!({"worker":"missing","expected":""}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(&state, "POST", &assign, &admin, pin.clone()).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&state, "POST", &assign, &admin, pin).await.0,
+        StatusCode::CONFLICT
+    );
+    let key = (env, "beta".to_string());
+    let session = Uuid::new_v4();
+    workers::register(&pool, &key, state.gateway_id, session)
+        .await
+        .unwrap();
+    let move_to = Some(json!({"worker":"beta","expected":"alpha"}));
+    assert_eq!(
+        call(&state, "POST", &assign, &admin, move_to).await.0,
+        StatusCode::NO_CONTENT
+    );
+    sqlx::query("UPDATE environments SET dispatch_paused=false WHERE id=$1")
+        .bind(env)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        workers::claim(&pool, &key, &hash, session)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        job
+    );
+    assert_eq!(
+        call(
+            &state,
+            "POST",
+            &assign,
+            &admin,
+            Some(json!({"worker":"","expected":"beta"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM platform_audit WHERE action='assign_job'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        2
+    );
+}

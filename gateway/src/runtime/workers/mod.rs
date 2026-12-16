@@ -1,4 +1,5 @@
 //! Outbound worker sessions. Each authenticated app-server offers one execution slot.
+mod metrics;
 use super::{Lease, RpcConnection, executor};
 use crate::{AppState, auth, error::ApiError};
 use axum::{
@@ -9,6 +10,7 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
+use metrics::Samples;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -145,6 +147,7 @@ async fn supervise(state: AppState, key: Key, hash: String, private: bool, socke
 // The worker sends a ping every 10s. A silent or blocked transport expires.
 async fn bridge(
     ws: &mut WebSocket,
+    samples: &mut Samples<'_>,
     input: mpsc::Sender<String>,
     mut output: mpsc::Receiver<String>,
 ) {
@@ -159,7 +162,7 @@ async fn bridge(
                         if input.try_send(text.to_string()).is_err() { break; }
                         continue;
                     }
-                    Some(Ok(Message::Ping(p))) => Message::Pong(p),
+                    Some(Ok(Message::Ping(p))) => { samples.observe(&p); Message::Pong(p) },
                     Some(Ok(Message::Pong(_))) => continue,
                     _ => break,
                 }
@@ -201,6 +204,7 @@ async fn serve_private(
             },
         );
     }
+    let mut samples = Samples::new(&state.pool, &key, session);
     let mut last = tokio::time::Instant::now();
     loop {
         match claim(&state.pool, &key, &hash, session).await {
@@ -209,7 +213,7 @@ async fn serve_private(
                 registry.0.lock().unwrap().get_mut(&key).unwrap().job = Some(id);
                 let done = tokio::select! {
                     _=authorized_until_revoked(&state,key.0,&hash)=>false,
-                    result=private_turn(&state,&key,id,read_only,socket)=>result,
+                    result=private_turn(&state,&key,id,read_only,socket,&mut samples)=>result,
                 };
                 if !done {
                     if let Err(e) = executor::mark_failed(
@@ -230,6 +234,7 @@ async fn serve_private(
             _=tokio::time::sleep(Duration::from_millis(750))=>{},
             msg=socket.recv()=>match msg {
                 Some(Ok(Message::Ping(p)))=>{
+                    samples.observe(&p);
                     last=tokio::time::Instant::now();
                     if !matches!(tokio::time::timeout(Duration::from_secs(5),socket.send(Message::Pong(p))).await,Ok(Ok(()))){break;}
                 }
@@ -248,6 +253,7 @@ async fn private_turn(
     id: Uuid,
     read_only: bool,
     mut socket: WebSocket,
+    samples: &mut Samples<'_>,
 ) -> bool {
     let Ok((owner, thread)) = sqlx::query_as::<_, (Uuid, Uuid)>(
         "SELECT t.created_by,t.thread_id FROM turns t JOIN threads th ON th.id=t.thread_id
@@ -276,7 +282,7 @@ async fn private_turn(
         rx.recv().await.map(|v| (v, rx))
     }));
     let done = {
-        let io = bridge(&mut socket, input, rx);
+        let io = bridge(&mut socket, samples, input, rx);
         tokio::pin!(io);
         let conn = tokio::select! {
             _=&mut io=>return false,
@@ -318,7 +324,8 @@ async fn serve(state: AppState, key: Key, hash: String, mut socket: WebSocket, s
     let stream = Box::pin(futures_util::stream::unfold(frames, |mut rx| async move {
         rx.recv().await.map(|v| (v, rx))
     }));
-    let io = bridge(&mut socket, input, rx);
+    let mut samples = Samples::new(&state.pool, &key, session);
+    let io = bridge(&mut socket, &mut samples, input, rx);
     tokio::pin!(io);
     let conn = tokio::select! {
         _ = &mut io => return,

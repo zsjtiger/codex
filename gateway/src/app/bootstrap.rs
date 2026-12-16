@@ -31,6 +31,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     info!(interrupted, gateway_id=%state.gateway_id, "checked execution leases");
 
     let listener = TcpListener::bind(&config.addr).await?;
+    crate::runtime::cluster::start(&state).await?;
     info!(addr = %config.addr, dev_login = config.dev_login, local_runtime = config.codex_bin.is_some(), "gateway listening");
     axum::serve(listener, app(state)).await?;
     Ok(())

@@ -252,12 +252,12 @@ export function AdminExecution({
             )
           : workers
             ? tr(
-                "执行池显示已连接的执行节点及任务。其他环境由 worker_heartbeat.py 上报主机指标，超过 90 秒无心跳显示为离线。",
-                "Pools show live execution slots. Other environments use worker_heartbeat.py for metrics and go offline after 90 seconds without a heartbeat.",
+                "执行池显示已连接的执行节点及任务，主机资源见「集群」。其他环境由 worker_heartbeat.py 上报主机指标，超过 90 秒无心跳显示为离线。",
+                "Pools show live slots. See Cluster for host resources. Other environments use worker_heartbeat.py for metrics and go offline after 90 seconds without a heartbeat.",
               )
             : tr(
-                "连接仅反映当前服务实例。只读策略为后续普通轮次禁写、禁网，暂停调度保留队列。",
-                "Connections reflect this server only. Read-only restricts writes and network for future regular turns. Pausing preserves the queue.",
+                "执行池显示所有实例的连接，直连环境只显示当前实例。只读策略为后续普通轮次禁写、禁网，暂停调度保留队列。",
+                "Pool connections are cluster-wide. Direct connections reflect this server only. Read-only restricts writes and network for future regular turns. Pausing preserves the queue.",
               )}
       </p>
       {notice && <p role="status">{notice}</p>}
